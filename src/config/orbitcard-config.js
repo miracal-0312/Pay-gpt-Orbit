@@ -1,6 +1,6 @@
 'use strict';
 const net = require('node:net');
-const { PLAN_TYPES, paymentPlan } = require('./plan-registry');
+const { PLAN_TYPES, isSupportedPlanType, isDynamicGptPlanType, paymentPlan } = require('./plan-registry');
 const money = require('../orbitcard/orbitcard-money');
 
 const DEFAULT_BASE_URL = 'https://orbitcard.cc';
@@ -32,38 +32,82 @@ function openingChoices(value, kind) {
 
 function normalizePaymentRegions(input = {}, existing = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => !PLAN_TYPES.includes(key))) throw new Error('请选择四档套餐各自的默认充值地区');
-    return Object.fromEntries(PLAN_TYPES.map(plan => {
+        || Object.keys(input).some(key => !isSupportedPlanType(key, { allowLegacy: false, allowDynamic: true }))) {
+        throw new Error('请选择各 GPT 套餐各自的默认充值地区');
+    }
+    const keys = new Set(PLAN_TYPES);
+    for (const source of [existing, input]) {
+        if (!source || typeof source !== 'object' || Array.isArray(source)) continue;
+        for (const key of Object.keys(source)) {
+            if (isDynamicGptPlanType(key)) keys.add(key);
+        }
+    }
+    const entries = [];
+    for (const plan of keys) {
         const raw = Object.hasOwn(input, plan) ? input[plan] : existing[plan] ?? '';
         if (typeof raw !== 'string') throw new Error('充值地区必须是两位地区代码或留空使用平台默认');
         const code = raw.trim().toUpperCase();
         if (code && !/^[A-Z]{2}$/.test(code)) throw new Error('充值地区必须是两位地区代码或留空使用平台默认');
-        return [plan, code];
-    }));
+        if (PLAN_TYPES.includes(plan) || code) entries.push([plan, code]);
+    }
+    return Object.fromEntries(entries);
 }
 
 function paymentRegion(cfg, planType) {
-    return normalizePaymentRegions(cfg.orbitcard_payment_regions)[paymentPlan(planType)];
+    return normalizePaymentRegions(cfg.orbitcard_payment_regions)[paymentPlan(planType)] || '';
 }
 
 function normalizePlanPrices(input = {}, existing = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => !PLAN_TYPES.includes(key))) throw new Error('请配置四档套餐各自的 USD 卡支付金额');
-    return Object.fromEntries(PLAN_TYPES.map(plan => {
+        || Object.keys(input).some(key => !isSupportedPlanType(key, { allowLegacy: false, allowDynamic: true }))) {
+        throw new Error('请配置各 GPT 套餐各自的 USD 卡支付金额');
+    }
+    const keys = new Set(PLAN_TYPES);
+    for (const source of [existing, input]) {
+        if (!source || typeof source !== 'object' || Array.isArray(source)) continue;
+        for (const key of Object.keys(source)) {
+            if (isDynamicGptPlanType(key)) keys.add(key);
+        }
+    }
+    const entries = [];
+    for (const plan of keys) {
         const raw = Object.hasOwn(input, plan) ? input[plan] : existing[plan] ?? '';
         if (typeof raw !== 'string') throw new Error('套餐 USD 卡支付金额必须为正数金额字符串，或留空暂停该套餐');
         const value = raw.trim();
-        if (!value) return [plan, ''];
+        if (!value) {
+            if (PLAN_TYPES.includes(plan)) entries.push([plan, '']);
+            continue;
+        }
         let amount;
         try { amount = money.units(value); } catch (_) { throw new Error('套餐 USD 卡支付金额格式无效，最多 14 位整数和 8 位小数'); }
         if (amount <= 0n) throw new Error('套餐 USD 卡支付金额必须大于零，或留空暂停该套餐');
-        return [plan, money.decimal(amount)];
-    }));
+        entries.push([plan, money.decimal(amount)]);
+    }
+    return Object.fromEntries(entries);
 }
 
 function planPrice(cfg, planType) {
     try { return normalizePlanPrices(cfg?.orbitcard_plan_prices)[paymentPlan(planType)] || null; }
     catch (_) { return null; }
+}
+
+function normalizeDynamicPlans(input = []) {
+    if (!Array.isArray(input)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of input) {
+        if (!item || typeof item !== 'object') continue;
+        const type = String(item.type || '').trim().toLowerCase();
+        if (!isDynamicGptPlanType(type) || seen.has(type)) continue;
+        seen.add(type);
+        const name = String(item.name || type).trim().slice(0, 128) || type;
+        const label = String(item.label || name).trim().slice(0, 128) || name;
+        const category = item.category === 'credits' ? 'credits' : 'subscription';
+        const badge = String(item.badge || (category === 'credits' ? 'CREDITS' : 'GPT')).trim().slice(0, 24) || 'GPT';
+        out.push({ type, provider_type: type, name, label, category, badge });
+        if (out.length >= 50) break;
+    }
+    return out;
 }
 
 function normalizeBaseUrl(raw, env = process.env) {
@@ -115,4 +159,4 @@ function prepareConfig(input, existing = {}, secretAvailable = false) {
 }
 
 module.exports = { DEFAULT_BASE_URL, PROTOCOL_VERSION, RETIRED_CONFIG_KEYS, normalizeBaseUrl, migrationValues, prepareConfig,
-    normalizePaymentRegions, paymentRegion, normalizePlanPrices, planPrice, openingChoices };
+    normalizePaymentRegions, paymentRegion, normalizePlanPrices, planPrice, normalizeDynamicPlans, openingChoices };

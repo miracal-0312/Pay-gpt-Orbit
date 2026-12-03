@@ -384,7 +384,7 @@ test('plan-free manual opening never creates a new card around owned or multiple
 
 test('admin region choices are read separately for each plan and expose only valid codes',async t => {
     const express=require('express'),{once}=require('node:events'),app=express(),calls=[];
-    const plans={plus:'gpt-plus',pro100:'gpt-pro-5x',pro200:'gpt-pro-20x',pro500:'gpt-pro-25x'};
+    const { PROVIDER_PLANS: plans } = require('../src/config/plan-registry');
     const register=load('src/http/orbitcard-card-http.js',{'../orbitcard/orbitcard-client':{
         request:async (_,operation,body) => {
             assert.equal(operation,'getSubscriptionPaymentRegions');calls.push(body.plan_type);

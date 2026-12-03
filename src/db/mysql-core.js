@@ -60,7 +60,7 @@ const DEFAULT_ADMIN_LOGIN_PATH = String(process.env.ADMIN_LOGIN_PATH || 'admin-l
 const DEFAULT_ADMIN_PANEL_PATH = String(process.env.ADMIN_PANEL_PATH || 'admin').trim().toLowerCase();
 const GPT_API_CONFIG_KEYS = [
     'gpt_api_enabled', 'gpt_api_base_url', 'gpt_api_protocol_version',
-    'orbitcard_max_fee', 'orbitcard_product_code', 'orbitcard_product_codes', 'orbitcard_bins', 'orbitcard_max_initial_amount', 'orbitcard_payment_regions', 'orbitcard_plan_prices'
+    'orbitcard_max_fee', 'orbitcard_product_code', 'orbitcard_product_codes', 'orbitcard_bins', 'orbitcard_max_initial_amount', 'orbitcard_payment_regions', 'orbitcard_plan_prices', 'orbitcard_dynamic_plans'
 ];
 
 function getPool() {
@@ -171,6 +171,7 @@ async function ensureGptApiConfigDefaults() {
             orbitcard_bins: '[]',
             orbitcard_payment_regions: '{}',
             orbitcard_plan_prices: '{}',
+            orbitcard_dynamic_plans: '[]',
         };
         for (const [key, value] of Object.entries(defaults)) {
             if (saved[key] == null) await runExecute('INSERT IGNORE INTO app_config (config_key, config_value) VALUES (?, ?)', [key, value], options);
@@ -204,8 +205,15 @@ async function getGptApiConfig() {
             || JSON.stringify(map.orbitcard_product_code ? [map.orbitcard_product_code] : [])), 'product'),
         orbitcard_bins: orbitcardConfig.openingChoices(JSON.parse(map.orbitcard_bins || '[]'), 'bin'),
         orbitcard_payment_regions: orbitcardConfig.normalizePaymentRegions(JSON.parse(map.orbitcard_payment_regions || '{}')),
-        orbitcard_plan_prices: orbitcardConfig.normalizePlanPrices(JSON.parse(map.orbitcard_plan_prices || '{}'))
+        orbitcard_plan_prices: orbitcardConfig.normalizePlanPrices(JSON.parse(map.orbitcard_plan_prices || '{}')),
+        orbitcard_dynamic_plans: orbitcardConfig.normalizeDynamicPlans(JSON.parse(map.orbitcard_dynamic_plans || '[]'))
     };
+}
+
+async function saveOrbitcardDynamicPlans(plans = []) {
+    const normalized = orbitcardConfig.normalizeDynamicPlans(plans);
+    await saveConfigValues({ orbitcard_dynamic_plans: JSON.stringify(normalized) });
+    return normalized;
 }
 
 async function saveGptApiConfig(input = {}) {
@@ -213,7 +221,7 @@ async function saveGptApiConfig(input = {}) {
         throw new Error('API Key 和 API Secret 只能在服务器环境变量中配置');
     }
     if (Object.keys(input).some(key => key === 'orbitcard_region' || /^orbitcard_(?:price|region)_(?:plus|pro100|pro200|pro500)$/.test(key))) {
-        throw new Error('旧版金额或地区字段已停用，请使用 orbitcard_plan_prices 和四档默认充值地区配置');
+        throw new Error('旧版金额或地区字段已停用，请使用 orbitcard_plan_prices 和套餐默认充值地区配置');
     }
     const existing = await getGptApiConfig();
     const cfg = orbitcardConfig.prepareConfig(input, existing, Boolean(String(process.env.ORBITCARD_API_SECRET || '').trim()));
@@ -420,4 +428,4 @@ async function updateAdminPassword(password) {
         passwordVersion: nextVersion
     };
 }
-module.exports = { getPool, openLockConnection, runSchemaScript, createPasswordHash, runQuery, runExecute, withTransaction, ensureGptApiConfigDefaults, getGptApiConfig, saveGptApiConfig, ensureColumn, getAppConfigValue, getConfigValues, saveConfigValues, getTelegramConfig, saveTelegramConfig, getMaintenanceModeState, getAdminAuthConfig, saveAdmin2faLoginMode, getAdminPaths, saveAdminPaths, updateAdminEmail, updateAdminSecondaryPassword, saveAdminTotpConfig, insertAdminLoginLog, listAdminLoginLogs, updateAdminPassword, close: async () => { if (pool) await pool.end(); }, connectionInfo: { host: DB_HOST, port: DB_PORT, database: DB_NAME, user: DB_USER } };
+module.exports = { getPool, openLockConnection, runSchemaScript, createPasswordHash, runQuery, runExecute, withTransaction, ensureGptApiConfigDefaults, getGptApiConfig, saveGptApiConfig, saveOrbitcardDynamicPlans, ensureColumn, getAppConfigValue, getConfigValues, saveConfigValues, getTelegramConfig, saveTelegramConfig, getMaintenanceModeState, getAdminAuthConfig, saveAdmin2faLoginMode, getAdminPaths, saveAdminPaths, updateAdminEmail, updateAdminSecondaryPassword, saveAdminTotpConfig, insertAdminLoginLog, listAdminLoginLogs, updateAdminPassword, close: async () => { if (pool) await pool.end(); }, connectionInfo: { host: DB_HOST, port: DB_PORT, database: DB_NAME, user: DB_USER } };

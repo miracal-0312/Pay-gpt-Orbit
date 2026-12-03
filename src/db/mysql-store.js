@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const core = require('./mysql-core');
-const { normalizePlanType, PLAN_LABELS } = require('../config/plan-registry');
+const { normalizePlanType, planLabel } = require('../config/plan-registry');
 const { summary } = require('../orbitcard/orbitcard-client');
 const { projectBusinessOrder } = require('../payments/order-business-status');
 const { runQuery, runExecute, withTransaction, ensureColumn } = core;
@@ -75,10 +75,18 @@ async function ensureLegacyColumns() {
     const [replacementIndex] = await runQuery('SELECT COUNT(*) AS total FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?', ['orbitcard_card_issues', 'idx_oc_issue_replacement']);
     if (!Number(replacementIndex?.total)) await runQuery('ALTER TABLE orbitcard_card_issues ADD UNIQUE INDEX idx_oc_issue_replacement (scope, replacement_for_card_id, replacement_for_job_key)');
     // Authorization records remain independent from confirmed subscription usage.
-    const [cdkPlan] = await runQuery(`SELECT CHARACTER_MAXIMUM_LENGTH AS length FROM information_schema.columns
-        WHERE table_schema = DATABASE() AND table_name = 'cdk_codes' AND column_name = 'plan_type'`);
-    if (cdkPlan && Number(cdkPlan.length) < 64) {
-        await runQuery("ALTER TABLE cdk_codes MODIFY plan_type VARCHAR(64) NOT NULL DEFAULT 'plus' COMMENT 'Self-service canonical type or manual Orbitcard plan ID'");
+    const planColumnSpecs = [
+        ['cdk_codes', "VARCHAR(64) NOT NULL DEFAULT 'plus' COMMENT 'Self-service canonical type or manual Orbitcard plan ID'"],
+        ['orbitcard_card_uses', 'VARCHAR(64) NOT NULL'],
+        ['orbitcard_card_fundings', 'VARCHAR(64) NOT NULL'],
+        ['orbitcard_card_issues', 'VARCHAR(64) NOT NULL']
+    ];
+    for (const [tableName, definition] of planColumnSpecs) {
+        const [planColumn] = await runQuery(`SELECT CHARACTER_MAXIMUM_LENGTH AS length FROM information_schema.columns
+            WHERE table_schema = DATABASE() AND table_name = ? AND column_name = 'plan_type'`, [tableName]);
+        if (planColumn && Number(planColumn.length) < 64) {
+            await runQuery(`ALTER TABLE \`${tableName}\` MODIFY plan_type ${definition}`);
+        }
     }
     for (const [name, fields] of [['idx_task_cdk_id', 'cdk_code, id'], ['idx_task_orbit_recovery', 'orbitcard_state, updated_at']]) {
         const [index] = await runQuery('SELECT COUNT(*) AS total FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?', ['task_logs', name]);
@@ -151,7 +159,7 @@ function mapCdkRow(row) {
         || (!row.task_local_released_at && row.task_status === 'success' && (row.orbitcard_state === 'success' || !row.orbitcard_state));
     const occupied = Boolean(row.used_at) || (!row.task_local_released_at && (['running', 'manual'].includes(row.task_status)
         || ['preparing', 'prepared', 'funding_waiting', 'funding_review', 'balance_blocked', 'support_locked'].includes(row.orbitcard_state)));
-    return { code: row.cdk_code, plan_type: row.plan_type, plan_label: PLAN_LABELS[row.plan_type] || row.plan_type,
+    return { code: row.cdk_code, plan_type: row.plan_type, plan_label: planLabel(row.plan_type),
         type: row.type, shipped: Boolean(row.shipped_at), created_at: row.created_at, jobKey: row.job_key,
         manual_redeemed_at: row.manual_redeemed_at || null, manual_redeemed_by: row.manual_redeemed_by || '',
         manual_redemption_reason: row.manual_redemption_reason || '',

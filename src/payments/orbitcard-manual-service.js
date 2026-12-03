@@ -5,7 +5,7 @@ const api = require('../orbitcard/orbitcard-client');
 const { parseSession } = require('./session-input');
 const { cardScope, CardPreparationError, CardBusyError, FundingAwaitingError, FUNDING_POLL_MS, FUNDING_WAIT_MS } = require('../orbitcard/orbitcard-card-policy');
 const { PaymentStoppedError } = require('./payment-automation');
-const { PROVIDER_TO_PLAN: CDK_PLAN } = require('../config/plan-registry');
+const { isSupportedCatalogPlan, paymentPlan } = require('../config/plan-registry');
 const { manualLockKeys } = require('./payment-execution-lock');
 const { manualHistory, retryableFailure } = require('./payment-retry-policy');
 const { classifyFailure } = require('../orbitcard/orbitcard-error-policy');
@@ -13,7 +13,6 @@ const { projectBusinessOrder } = require('./order-business-status');
 
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PLAN_ID = /^[a-z][a-z0-9_-]{0,63}$/;
-const SUPPORTED_PLANS = Object.freeze(Object.keys(CDK_PLAN));
 const CDK_CODE = /^[A-Za-z0-9_-]{4,32}$/;
 const recoveryKeys = order => order.manual_local_released_at
     ? [`reconcile:${order.client_order_no.toLowerCase()}`] : manualLockKeys(order.request_id, order.cdk_code);
@@ -68,7 +67,7 @@ module.exports = function createManualService({ store, activeJobs, audit, cardSe
         if (!result.success) throw new ManualOrderError(result.error || '卡台套餐读取失败，请稍后重试', 503);
         const seen = new Set();
         return (result.plans || []).filter(item => {
-            if (!item || typeof item.type !== 'string' || !SUPPORTED_PLANS.includes(item.type) || seen.has(item.type)) return false;
+            if (!isSupportedCatalogPlan(item) || seen.has(item.type)) return false;
             seen.add(item.type); return true;
         }).map(item => ({ type: item.type, name: String(item.name || item.type).slice(0, 128) }));
     }
@@ -185,7 +184,7 @@ module.exports = function createManualService({ store, activeJobs, audit, cardSe
                     existing = await store.prepareManualOrder({ requestId, planType,
                         planName: selected.name, targetEmail: email, baseUrl: cfg.base_url, apiKeyHash: keyHash,
                         adminEmail: String(adminEmail || '').slice(0, 128), mode, cdkCode: code || null,
-                        acceptedCdkPlans: [planType, CDK_PLAN[planType]].filter(Boolean) });
+                        acceptedCdkPlans: [...new Set([planType, paymentPlan(planType)].filter(Boolean))] });
                 } catch (error) {
                     if (/请求编号|待确认管理员订单|CDK|卡密/.test(error.message)) throw new ManualOrderError(error.message, 409);
                     throw error;

@@ -182,24 +182,32 @@ test('admin CSV export requires both tokens, filters plans and includes rows bey
     assert.equal(shippedBatches.length, beforeExport + 2);
 });
 
-test('CDK catalog and generation accept only live Plus and Pro plans', async t => {
+test('CDK catalog and generation accept live standard GPT plans (including dynamic plans) and exclude seat-quantity/non-GPT plans', async t => {
     const oldSecret = process.env.ADMIN_TOKEN_SECRET;
     process.env.ADMIN_TOKEN_SECRET = 'd'.repeat(32);
     t.after(() => { if (oldSecret === undefined) delete process.env.ADMIN_TOKEN_SECRET; else process.env.ADMIN_TOKEN_SECRET = oldSecret; });
     const orbitcard = require('../src/orbitcard/orbitcard-client');
     const oldFetchPlans = orbitcard.fetchPlans;
     orbitcard.fetchPlans = async () => ({ success: true, plans: [
-        { type: 'gpt-go', name: 'Go' }, { type: 'gpt-plus', name: 'Plus' },
-        { type: 'gpt-pro-5x', name: 'Pro 100' }, { type: 'gpt-credits-250', name: 'Credits' }
+        { type: 'gpt-go', name: 'GO' },
+        { type: 'gpt-plus', name: 'Plus' },
+        { type: 'chatgptplusplan-50pct-off', name: 'Plus 半价' },
+        { type: 'gpt-pro-5x', name: 'Pro 100' },
+        { type: 'chatgptteamplan-month', name: 'Team 月付', requires_seat_quantity: true },
+        { type: 'grok-super-monthly', name: 'Grok', service_code: 'grok' },
+        { type: 'gpt-credits-250', name: '点数 250', category: 'credits' },
+        { type: 'chatgptplusplan-annual-promo-2027', name: 'Plus 年付特惠' }
     ] });
     t.after(() => { orbitcard.fetchPlans = oldFetchPlans; });
     const inserted = [];
+    const savedDynamic = [];
     const store = {
         ensureReady: async () => {},
         getAdminPaths: async () => ({ loginPath: 'admin-login', panelPath: 'admin' }),
         getAdminAuthConfig: async () => ({ passwordVersion: 1, secondaryPasswordVersion: 1 }),
         getMaxConcurrentActivations: async () => 1,
         getGptApiConfig: async () => ({ base_url: 'https://orbitcard.cc', api_key: 'test' }),
+        saveOrbitcardDynamicPlans: async plans => { savedDynamic.push(plans); return plans; },
         insertCdks: async (codes, options) => { inserted.push({ codes, options }); return { insertedCount: codes.length }; }
     };
     const { app } = load('src/server.js', { './db/mysql-store': store, './logging/runtime-log': { push() {}, initialize() {} } });
@@ -212,14 +220,26 @@ test('CDK catalog and generation accept only live Plus and Pro plans', async t =
         'x-admin-secondary-token': auth.issueSecondaryToken(1, '127.0.0.1').token,
         'Content-Type': 'application/json' };
     const catalog = await (await fetch(base + '/api/admin/cdks/plans', { headers })).json();
-    assert.deepEqual(catalog.plans.map(plan => plan.type), ['plus', 'pro100']);
-    const rejected = await fetch(base + '/api/admin/cdks/generate', { method: 'POST', headers,
-        body: JSON.stringify({ count: 1, plan_type: 'gpt-go' }) });
-    assert.notEqual(rejected.status, 200);
+    assert.deepEqual(catalog.plans.map(plan => plan.type), ['go', 'plus', 'plus_50off', 'pro100', 'credits250', 'chatgptplusplan-annual-promo-2027']);
+    assert.deepEqual(savedDynamic.at(-1).map(plan => plan.type), ['chatgptplusplan-annual-promo-2027']);
+    for (const bad of ['gpt-go', 'chatgptteamplan-month', 'grok-super-monthly', 'pro200']) {
+        const rejected = await fetch(base + '/api/admin/cdks/generate', { method: 'POST', headers,
+            body: JSON.stringify({ count: 1, plan_type: bad }) });
+        assert.notEqual(rejected.status, 200, bad);
+    }
     assert.equal(inserted.length, 0);
     const accepted = await (await fetch(base + '/api/admin/cdks/generate', { method: 'POST', headers,
         body: JSON.stringify({ count: 1, plan_type: 'pro100' }) })).json();
     assert.equal(accepted.success, true);
     assert.deepEqual(inserted[0].options, { type: '自助', plan_type: 'pro100' });
     assert.match(inserted[0].codes[0], /^YZW-[A-Z2-9]{12}-PRO100$/);
+    const acceptedGo = await (await fetch(base + '/api/admin/cdks/generate', { method: 'POST', headers,
+        body: JSON.stringify({ count: 1, plan_type: 'go' }) })).json();
+    assert.equal(acceptedGo.success, true);
+    assert.match(inserted[1].codes[0], /^YZW-[A-Z2-9]{12}-GO$/);
+    const acceptedDynamic = await (await fetch(base + '/api/admin/cdks/generate', { method: 'POST', headers,
+        body: JSON.stringify({ count: 1, plan_type: 'chatgptplusplan-annual-promo-2027' }) })).json();
+    assert.equal(acceptedDynamic.success, true);
+    assert.ok(inserted[2].codes[0].length <= 32);
+    assert.match(inserted[2].codes[0], /^YZW-[A-Z2-9]{12}-[A-Z0-9_-]{1,15}$/);
 });

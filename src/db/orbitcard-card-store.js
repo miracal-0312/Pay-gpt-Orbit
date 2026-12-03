@@ -113,6 +113,10 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
                 AND state IN ('prepared','submitting','pending','unknown')${includeReleased ? " AND (local_released_at IS NULL OR order_no IS NOT NULL AND order_no <> '')" : ' AND local_released_at IS NULL'} ORDER BY updated_at, created_at LIMIT 1`, [scope,planFor(planType)]);
             return rows[0] || null;
         }
+        async function listPendingIssues(includeReleased = false) {
+            return query(`SELECT * FROM orbitcard_card_issues WHERE scope=?
+                AND state IN ('prepared','submitting','pending','unknown')${includeReleased ? " AND (local_released_at IS NULL OR order_no IS NOT NULL AND order_no <> '')" : ' AND local_released_at IS NULL'} ORDER BY updated_at, created_at`, [scope]);
+        }
         async function createManualIssue({ issue_key, plan_type, product_code, amount, credential_hash, request_body, replacement_for_card_id = null, replacement_for_job_key = '' }) {
             await execute(`INSERT INTO orbitcard_card_issues (issue_key,scope,job_key,plan_type,product_code,amount,credential_hash,request_body,replacement_for_card_id,replacement_for_job_key,state)
                 VALUES (?,?,NULL,?,?,?,?,?,?,?,'prepared')`, [issue_key,scope,plan_type,product_code,amount,credential_hash,request_body,replacement_for_card_id,replacement_for_job_key]);
@@ -182,7 +186,7 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
             return query(`SELECT * FROM orbitcard_card_fundings WHERE scope=?${pending ? " AND state IN ('prepared','submitting','pending','unknown')" : ''}
                 ORDER BY updated_at ${pending ? 'ASC' : 'DESC'} LIMIT 100`, [scope]);
         }
-        return { confirmRetirement, syncCards, listCards, disableExhaustedCards, setCardAvailability, saveAuthorizations, reserveCard, pendingIssue, createManualIssue, replacementForCard, updateIssue, completeIssue, listIssues, issueForJob,
+        return { confirmRetirement, syncCards, listCards, disableExhaustedCards, setCardAvailability, saveAuthorizations, reserveCard, pendingIssue, listPendingIssues, createManualIssue, replacementForCard, updateIssue, completeIssue, listIssues, issueForJob,
             fundingForJob, createFunding, updateFunding, deferFunding, listFundings };
     }
 
@@ -224,7 +228,7 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
                 cardId: current.card_id, jobKey, snapshot, options, expected: {
                     clientOrderNo: task?.orbitcard_client_order_no, orderId: task?.gpt_api_order_id,
                     cardId: current.card_id, email: task?.orbitcard_email,
-                    planType: require('../config/plan-registry').PROVIDER_PLANS[planFor(task?.orbitcard_plan_type)] } });
+                    planType: require('../config/plan-registry').providerPlanType(task?.orbitcard_plan_type) } });
         }
         await runExecute('UPDATE orbitcard_card_uses SET state=? WHERE job_key=?', [next,jobKey], options);
         await runExecute('UPDATE orbitcard_managed_cards SET active_job=NULL WHERE scope=? AND card_id=? AND active_job=?',

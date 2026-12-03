@@ -51,33 +51,36 @@ test('Orbitcard credentials come only from environment, never admin input or old
         assert.equal(rows.has('gpt_api_key'), false);
         assert.equal(rows.has('orbitcard_api_secret_ciphertext'), false);
 
-        assert.deepEqual((await core.getGptApiConfig()).orbitcard_plan_prices, { plus: '', pro100: '', pro200: '', pro500: '' });
-        await core.saveGptApiConfig({ orbitcard_plan_prices: { plus: ' 15.54000001 ', pro100: '100', pro200: '', pro500: '500.25' } });
-        const savedPrices = { plus: '15.54000001', pro100: '100.00000000', pro200: '', pro500: '500.25000000' };
+        const { PLAN_TYPES } = require('../src/config/plan-registry');
+        const emptyMap = Object.fromEntries(PLAN_TYPES.map(plan => [plan, '']));
+        assert.deepEqual((await core.getGptApiConfig()).orbitcard_plan_prices, emptyMap);
+        await core.saveGptApiConfig({ orbitcard_plan_prices: { plus: ' 15.54000001 ', pro100: '100', pro200: '', pro500: '500.25', go: '15.41', 'gpt-credits-5000': '180' } });
+        const savedPrices = { ...emptyMap, go: '15.41000000', plus: '15.54000001', pro100: '100.00000000', pro200: '', pro500: '500.25000000', 'gpt-credits-5000': '180.00000000' };
         assert.deepEqual((await core.getGptApiConfig()).orbitcard_plan_prices, savedPrices);
         assert.deepEqual(JSON.parse(rows.get('orbitcard_plan_prices')), savedPrices);
         await core.saveGptApiConfig({ orbitcard_max_fee: '2' });
         assert.deepEqual((await core.getGptApiConfig()).orbitcard_plan_prices, savedPrices);
-        await core.saveGptApiConfig({ orbitcard_plan_prices: { plus: '' } });
+        await core.saveGptApiConfig({ orbitcard_plan_prices: { plus: '', 'gpt-credits-5000': '' } });
         savedPrices.plus = '';
+        delete savedPrices['gpt-credits-5000'];
         await core.ensureGptApiConfigDefaults();
         assert.deepEqual((await core.getGptApiConfig()).orbitcard_plan_prices, savedPrices);
-        for (const bad of [null, [], '20', { go: '20' }, { plus: 20 }, { plus: null }, { plus: {} },
+        for (const bad of [null, [], '20', { unknown_plan: '20' }, { 'grok-super-monthly': '20' }, { 'chatgptteamplan-month': '20' }, { plus: 20 }, { plus: null }, { plus: {} },
             { plus: '0' }, { plus: '-1' }, { plus: '1e2' }, { plus: 'NaN' }, { plus: '1.000000001' }, { plus: '100000000000000' }]) {
             await assert.rejects(core.saveGptApiConfig({ orbitcard_plan_prices: bad }), /USD/);
             assert.deepEqual((await core.getGptApiConfig()).orbitcard_plan_prices, savedPrices);
         }
 
-        assert.deepEqual((await core.getGptApiConfig()).orbitcard_payment_regions, { plus: '', pro100: '', pro200: '', pro500: '' });
-        await core.saveGptApiConfig({ orbitcard_payment_regions: { plus: ' ph ', pro100: 'US', pro200: 'JP', pro500: 'CL' } });
-        assert.deepEqual((await core.getGptApiConfig()).orbitcard_payment_regions, { plus: 'PH', pro100: 'US', pro200: 'JP', pro500: 'CL' });
+        assert.deepEqual((await core.getGptApiConfig()).orbitcard_payment_regions, emptyMap);
+        await core.saveGptApiConfig({ orbitcard_payment_regions: { plus: ' ph ', pro100: 'US', pro200: 'JP', pro500: 'CL', go: 'ph', 'gpt-credits-5000': 'us' } });
+        assert.deepEqual((await core.getGptApiConfig()).orbitcard_payment_regions, { ...emptyMap, go: 'PH', plus: 'PH', pro100: 'US', pro200: 'JP', pro500: 'CL', 'gpt-credits-5000': 'US' });
         await core.saveGptApiConfig({ orbitcard_max_fee: '2' });
         assert.equal((await core.getGptApiConfig()).orbitcard_payment_regions.plus, 'PH');
-        await core.saveGptApiConfig({ orbitcard_payment_regions: { plus: '' } });
-        assert.deepEqual((await core.getGptApiConfig()).orbitcard_payment_regions, { plus: '', pro100: 'US', pro200: 'JP', pro500: 'CL' });
+        await core.saveGptApiConfig({ orbitcard_payment_regions: { plus: '', 'gpt-credits-5000': '' } });
+        assert.deepEqual((await core.getGptApiConfig()).orbitcard_payment_regions, { ...emptyMap, go: 'PH', plus: '', pro100: 'US', pro200: 'JP', pro500: 'CL' });
         await core.ensureGptApiConfigDefaults();
         assert.equal((await core.getGptApiConfig()).orbitcard_payment_regions.pro500, 'CL');
-        for (const bad of [null, [], 'US', { go: 'US' }, { plus: 'USA' }, { plus: 1 }, { plus: {} }]) {
+        for (const bad of [null, [], 'US', { unknown_plan: 'US' }, { 'grok-super-monthly': 'US' }, { 'chatgptteamplan-month': 'US' }, { plus: 'USA' }, { plus: 1 }, { plus: {} }]) {
             await assert.rejects(core.saveGptApiConfig({ orbitcard_payment_regions: bad }), /地区/);
             assert.equal((await core.getGptApiConfig()).orbitcard_payment_regions.pro100, 'US');
         }
@@ -92,7 +95,7 @@ test('Orbitcard credentials come only from environment, never admin input or old
         assert.doesNotMatch(html, /id="price_plus"|id="region_plus"/);
         assert.match(html, /id="testAllApi"/);
         assert.match(html, /id="apiInterfaceRows"/);
-        for (const plan of ['plus', 'pro100', 'pro200', 'pro500']) {
+        for (const plan of PLAN_TYPES) {
             assert.match(html, new RegExp(`id="paymentRegion_${plan}"`));
             assert.match(html, new RegExp(`id="planPrice_${plan}"`));
         }

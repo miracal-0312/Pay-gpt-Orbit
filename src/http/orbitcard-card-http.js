@@ -4,7 +4,7 @@ const cardsApi = require('../orbitcard/orbitcard-cards-client');
 const api = require('../orbitcard/orbitcard-client');
 const { eligible, exhausted, MAX_SUCCESSFUL_ORDERS } = require('../orbitcard/orbitcard-pool');
 const { CardPreparationError } = require('../orbitcard/orbitcard-card-policy');
-const { PLAN_TYPES: CANONICAL_PLAN_TYPES, PROVIDER_PLANS } = require('../config/plan-registry');
+const { PLAN_TYPES: CANONICAL_PLAN_TYPES, isSupportedPlanType, isDynamicGptPlanType, providerPlanType } = require('../config/plan-registry');
 
 // Mounted after administrator authentication; manual card issuance requires 2FA.
 module.exports = function registerCardRoutes(app, { store, cardService, requireSecondaryAuth }) {
@@ -77,16 +77,23 @@ module.exports = function registerCardRoutes(app, { store, cardService, requireS
     }));
     app.get('/api/admin/orbitcard/payment-regions', handler(async (req, res) => {
         const cfg=await config(), regions={};
-        const requested=String(req.query?.plan || '').trim();
-        if(requested && !CANONICAL_PLAN_TYPES.includes(requested)) throw new CardPreparationError('请选择有效的套餐查询地区');
-        for(const plan of requested ? [requested] : CANONICAL_PLAN_TYPES) {
+        const requested=String(req.query?.plan || '').trim().toLowerCase();
+        if(requested && !isSupportedPlanType(requested, { allowLegacy: false, allowDynamic: true })) throw new CardPreparationError('请选择有效的套餐查询地区');
+        const configuredDynamic = [...new Set([
+            ...(Array.isArray(cfg.orbitcard_dynamic_plans) ? cfg.orbitcard_dynamic_plans.map(item => item?.type) : []),
+            ...Object.keys(cfg.orbitcard_plan_prices || {}),
+            ...Object.keys(cfg.orbitcard_payment_regions || {})
+        ].filter(isDynamicGptPlanType))];
+        const targets = requested ? [requested] : [...CANONICAL_PLAN_TYPES, ...configuredDynamic];
+        for(const plan of targets) {
             const started=Date.now();
-            const result=await api.request(cfg,'getSubscriptionPaymentRegions',{plan_type:PROVIDER_PLANS[plan]});
+            const providerPlan = providerPlanType(plan);
+            const result=await api.request(cfg,'getSubscriptionPaymentRegions',{plan_type:providerPlan});
             const data=result.data;
             const trace={operation:'getSubscriptionPaymentRegions',path:'/api/open/v1/getSubscriptionPaymentRegions',
-                plan_type:PROVIDER_PLANS[plan],checked_at:new Date(started).toISOString(),elapsed_ms:Date.now()-started,
+                plan_type:providerPlan,checked_at:new Date(started).toISOString(),elapsed_ms:Date.now()-started,
                 success:result.success===true,http_status:result.status ?? null,platform_code:result.code ?? null};
-            if(!result.success || (data?.plan_type && data.plan_type!==PROVIDER_PLANS[plan]) || !Array.isArray(data?.payment_regions)) {
+            if(!result.success || (data?.plan_type && data.plan_type!==providerPlan) || !Array.isArray(data?.payment_regions)) {
                 regions[plan]={options:[],error:result.error || '该套餐支付地区暂不可用',trace:{...trace,success:false}};
                 continue;
             }

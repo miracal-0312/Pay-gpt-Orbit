@@ -12,7 +12,7 @@
 <button type="button" data-tab="cards" data-description="同步平台状态，查看卡片额度、开卡记录与补款流水。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="8" width="16" height="12" rx="2"/><path d="M6 8V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10M2 12h16"/></svg><span>卡片与开卡</span></button>
 <button type="button" data-tab="diagnostics" data-description="集中进行接口查询、支付测试，查看订单、运行与登录日志。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4L4 8l4 4M16 12l4 4-4 4M14 4l-4 16"/></svg><span>调试与日志</span></button>
 <button type="button" data-tab="settings" data-description="管理接单设置、管理员账号、登录验证和通知。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="currentColor"/><circle cx="15" cy="17" r="3" fill="currentColor"/></svg><span>接单与安全</span></button></nav>
-<div class="sidebar-foot"><strong>Orbitcard 订阅服务</strong><span>Plus · Pro 100 / 200 / 500</span><a href="/" target="_blank" rel="noopener noreferrer">打开用户兑换页 ↗</a></div>
+<div class="sidebar-foot"><strong>Orbitcard 订阅服务</strong><span>GO · Plus · Pro · 点数套餐</span><a href="/" target="_blank" rel="noopener noreferrer">打开用户兑换页 ↗</a></div>
 </aside>
 <button class="menu-scrim" id="menuScrim" aria-label="关闭导航" tabindex="-1"></button>
 <div class="admin-workspace">
@@ -51,19 +51,31 @@
 <div class="panel"><div class="row between"><div><h2>Orbitcard 接单配置</h2><p class="muted">凭据在服务器环境变量中配置；可按套餐设置默认充值地区。</p></div><span id="orderState" class="pill">读取中</span></div>
 <form id="apiForm" class="admin-config-form">
 <div class="config-section"><h3>连接与环境变量</h3><div class="config-grid"><label>HTTPS 根域名<input id="baseUrl" type="url" placeholder="https://orbitcard.cc" required></label><div class="credential-status"><span>API Key <strong id="keyState" role="status">正在检查…</strong></span><span>API Secret <strong id="secretState" role="status">正在检查…</strong></span></div></div><p class="config-note">在服务器 <code>.env</code> 设置 <code>ORBITCARD_API_KEY</code> 和 <code>ORBITCARD_API_SECRET</code>，更改后重建应用容器。页面不接收或显示凭据内容。</p></div>
-<div class="config-section"><h3>套餐卡支付金额（USD）</h3><p class="muted">用于用户兑换和管理员开通的选卡与补款。按各套餐及所选支付地区填写卡片实际需要支付的金额；留空会暂停该套餐的代充。</p><div class="config-grid">
+<div class="config-section"><h3>套餐卡支付金额（USD）</h3><p class="muted">用于用户兑换和管理员开通的选卡与补款。按各套餐及所选支付地区填写卡片实际需要支付的金额；留空会暂停该套餐的代充。卡台新上架的标准 GPT 套餐也会在读取后自动出现在下方。</p><div class="config-grid" id="planPriceGrid">
+<label>GO（USD）<input id="planPrice_go" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
 <label>Plus（USD）<input id="planPrice_plus" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
+<label>Plus 半价（USD）<input id="planPrice_plus_50off" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
 <label>Pro 100（USD）<input id="planPrice_pro100" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
 <label>Pro 200（USD）<input id="planPrice_pro200" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
 <label>Pro 500（USD）<input id="planPrice_pro500" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
+<label>点数 250（USD）<input id="planPrice_credits250" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
+<label>点数 500（USD）<input id="planPrice_credits500" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
+<label>点数 1000（USD）<input id="planPrice_credits1000" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
+<label>点数 2500（USD）<input id="planPrice_credits2500" inputmode="decimal" maxlength="23" placeholder="留空暂停该套餐"></label>
 </div><p class="config-note">支付前要求卡片余额达到此处套餐 USD 金额，不叠加开卡产品最低留存。需要补款时，充值本次所选套餐的完整 USD 金额；账户余额不足时停止并提示联系客服。此金额与平台收取的 USDT 服务费不同，不是最终扣款报价；实际支付以原订单结果为准。修改地区或平台价格变化时请同步核对金额。点击下方“保存配置”生效。</p></div>
 <div class="config-section payment-regions-section">
-<div class="row between"><div><h3>默认充值地区</h3><p class="muted">四档套餐独立设置，对用户兑换和管理员手动开通同时生效。</p></div><button id="refreshPaymentRegions" type="button" class="secondary">刷新可选地区</button></div>
-<div class="payment-region-grid">
+<div class="row between"><div><h3>默认充值地区</h3><p class="muted">各 GPT 套餐独立设置，对用户兑换和管理员手动开通同时生效。</p></div><button id="refreshPaymentRegions" type="button" class="secondary">刷新可选地区</button></div>
+<div class="payment-region-grid" id="paymentRegionGrid">
+<label>GO<select id="paymentRegion_go" aria-describedby="regionHint_go"><option value="">平台默认</option></select><small id="regionHint_go" role="status">尚未读取地区。</small></label>
 <label>Plus<select id="paymentRegion_plus" aria-describedby="regionHint_plus"><option value="">平台默认</option></select><small id="regionHint_plus" role="status">尚未读取地区。</small></label>
+<label>Plus 半价<select id="paymentRegion_plus_50off" aria-describedby="regionHint_plus_50off"><option value="">平台默认</option></select><small id="regionHint_plus_50off" role="status">尚未读取地区。</small></label>
 <label>Pro 100<select id="paymentRegion_pro100" aria-describedby="regionHint_pro100"><option value="">平台默认</option></select><small id="regionHint_pro100" role="status">尚未读取地区。</small></label>
 <label>Pro 200<select id="paymentRegion_pro200" aria-describedby="regionHint_pro200"><option value="">平台默认</option></select><small id="regionHint_pro200" role="status">尚未读取地区。</small></label>
 <label>Pro 500<select id="paymentRegion_pro500" aria-describedby="regionHint_pro500"><option value="">平台默认</option></select><small id="regionHint_pro500" role="status">尚未读取地区。</small></label>
+<label>点数 250<select id="paymentRegion_credits250" aria-describedby="regionHint_credits250"><option value="">平台默认</option></select><small id="regionHint_credits250" role="status">尚未读取地区。</small></label>
+<label>点数 500<select id="paymentRegion_credits500" aria-describedby="regionHint_credits500"><option value="">平台默认</option></select><small id="regionHint_credits500" role="status">尚未读取地区。</small></label>
+<label>点数 1000<select id="paymentRegion_credits1000" aria-describedby="regionHint_credits1000"><option value="">平台默认</option></select><small id="regionHint_credits1000" role="status">尚未读取地区。</small></label>
+<label>点数 2500<select id="paymentRegion_credits2500" aria-describedby="regionHint_credits2500"><option value="">平台默认</option></select><small id="regionHint_credits2500" role="status">尚未读取地区。</small></label>
 </div>
 <p id="paymentRegionState" class="muted" role="status">选择后点击下方“保存配置”。</p>
 <p class="config-note">“平台默认”不传地区参数，由 Orbitcard 决定。指定地区在支付准备前实时核验，停用时会停止本次支付。配置只用于尚未提交的新订阅，已提交订单继续查询原单。最终扣款以平台订单结果为准。</p>
@@ -90,11 +102,11 @@
 <button type="button" class="secondary" data-diagnostic-tab="runtime" aria-controls="diagnostic-runtime" aria-pressed="false">运行日志</button>
 <button type="button" class="secondary" data-diagnostic-tab="login" aria-controls="diagnostic-login" aria-pressed="false">登录记录</button>
 </nav>
-<div id="diagnostic-api" data-diagnostic-panel="api"><div class="panel"><div class="row between"><h2>全部接口测试</h2><button id="testAllApi" type="button">一键全部测试</button></div><p class="muted">9 个查询接口使用已保存配置进行真实只读测试（地区覆盖四档套餐），4 个写接口仅在本地模拟、不向平台发送；模拟通过不代表真实可支付。逐项执行全部 13 个接口，失败后继续后续检查，缺少必要记录时显示跳过。</p><p id="apiInterfaceTarget" class="muted">全部查询使用已保存配置；修改根域名后请先保存。</p><p id="apiTestSummary" class="diagnostic-output" role="status" aria-live="polite">尚未运行。点击“一键全部测试”读取完整接口清单。</p><div class="table-wrap api-interface-results"><table><thead><tr><th>接口</th><th>测试方式</th><th>结果 / 耗时</th><th>说明与安全摘要</th></tr></thead><tbody id="apiInterfaceRows"><tr><td colspan="4">运行后显示每个接口的查询或模拟结果。</td></tr></tbody></table></div>
+<div id="diagnostic-api" data-diagnostic-panel="api"><div class="panel"><div class="row between"><h2>全部接口测试</h2><button id="testAllApi" type="button">一键全部测试</button></div><p class="muted">9 个查询接口使用已保存配置进行真实只读测试（地区覆盖各 GPT 套餐），4 个写接口仅在本地模拟、不向平台发送；模拟通过不代表真实可支付。逐项执行全部 13 个接口，失败后继续后续检查，缺少必要记录时显示跳过。</p><p id="apiInterfaceTarget" class="muted">全部查询使用已保存配置；修改根域名后请先保存。</p><p id="apiTestSummary" class="diagnostic-output" role="status" aria-live="polite">尚未运行。点击“一键全部测试”读取完整接口清单。</p><div class="table-wrap api-interface-results"><table><thead><tr><th>接口</th><th>测试方式</th><th>结果 / 耗时</th><th>说明与安全摘要</th></tr></thead><tbody id="apiInterfaceRows"><tr><td colspan="4">运行后显示每个接口的查询或模拟结果。</td></tr></tbody></table></div>
 <div class="diagnostic-log-panel"><div class="row between"><h3>调试请求日志</h3><button id="clearDiagnosticLog" type="button" class="secondary">清空本页日志</button></div><p class="muted">仅显示接口路径、响应状态、耗时和安全错误摘要；不显示 API 密钥、Session 或卡片敏感资料。</p><pre id="diagnosticLog" role="log" aria-live="polite">尚无调试记录。</pre></div></div>
 <div class="panel"><h2>Telegram 通知测试</h2><p class="muted">使用“接单与安全”中已保存的通知配置，向配置的接收方发送一条测试通知。</p><button id="testTelegram" class="secondary" type="button">发送 Telegram 测试通知</button><div id="telegramTestResult" class="diagnostic-output" role="status">尚未测试。</div></div>
 </div>
-<div id="diagnostic-payment" data-diagnostic-panel="payment" hidden><div class="panel payment-debug-panel"><div class="row between"><div><h2>支付预检与测试</h2><p class="muted">预检读取实时卡台数据，在本地模拟开卡、补款、订阅和结算。真实扣款请使用下方独立入口。需先完成二级验证。</p></div><span class="pill">Plus / Pro 100 / Pro 200 / Pro 500</span></div>
+<div id="diagnostic-payment" data-diagnostic-panel="payment" hidden><div class="panel payment-debug-panel"><div class="row between"><div><h2>支付预检与测试</h2><p class="muted">预检读取实时卡台数据，在本地模拟开卡、补款、订阅和结算。真实扣款请使用下方独立入口。需先完成二级验证。</p></div><span class="pill">全量 GPT 套餐</span></div>
 <div class="stack">
 <div class="row"><button id="diagLoadPlans" type="button" class="secondary" data-diag-stage="plans">读取可选套餐</button><small>地区使用配置页该套餐已保存的默认地区；支付卡由正式支付规则自动选择。</small></div>
 <label>调试套餐<select id="diagPlan"><option value="">请先读取可选套餐</option></select></label>

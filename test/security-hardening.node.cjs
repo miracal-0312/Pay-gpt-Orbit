@@ -82,6 +82,15 @@ test('2FA setup cannot disable an active authenticator, admin paths are not publ
 
     // Public admin paths endpoint is removed.
     assert.equal((await fetch(base + '/api/public/admin-paths')).status, 404);
+    assert.equal((await fetch(base + '/admin-login')).status, 404);
+
+    // Panel HTML embeds the configured login path via a CSP-safe meta tag so expired sessions redirect cleanly.
+    const panelRes = await fetch(base + '/secret-panel');
+    assert.equal(panelRes.status, 200);
+    assert.equal(panelRes.headers.get('cache-control'), 'no-store');
+    const panelHtml = await panelRes.text();
+    assert.match(panelHtml, /<meta name="admin-login-url" content="\/secret-login">/);
+    assert.doesNotMatch(panelHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
 
     // Active TOTP cannot be disabled or overwritten via /api/admin/2fa/setup.
     const adminToken = auth.issueAdminToken(1, config.email).token;

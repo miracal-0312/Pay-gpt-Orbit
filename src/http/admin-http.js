@@ -1,13 +1,19 @@
 // Retained admin login, 2FA, CDK and Orbitcard management routes.
 'use strict';
 const express = require('express');
+const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const ADMIN_HTML_PATH = path.resolve(__dirname, '..', '..', 'public', 'admin.html');
+const ADMIN_HTML_TEMPLATE = fs.readFileSync(ADMIN_HTML_PATH, 'utf8');
+function escapeHtmlAttribute(value) {
+    return String(value ?? '').replace(/[&"<>]/g, ch => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' }[ch]));
+}
 const adminAuth = require('./admin-auth');
 const gptApi = require('../orbitcard/orbitcard-client');
 const runtimeLog = require('../logging/runtime-log');
 const { buildAdminLoginUrl, buildAdminPanelUrl } = require('./admin-paths');
-const { PLAN_TYPES, PROVIDER_PLANS, normalizePlanType } = require('../config/plan-registry');
+const { isSupportedPlanType, isDynamicGptPlanType, normalizePlanType, listSupportedCatalogPlans } = require('../config/plan-registry');
 const { normalizeBaseUrl } = require('../config/orbitcard-config');
 const { notifyAdminSecurityEvent, sendTelegramLoginCode, sendTelegramTest } = require('../integrations/telegram-notify');
 function handle(action, errorStatus = 500) {
@@ -138,11 +144,19 @@ function randomCdkSuffix(length = CDK_RANDOM_LENGTH) {
     return out;
 }
 
+function cdkPlanTag(planType) {
+    const clean = String(planType || 'plus').replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
+    if (clean.length <= 15) return clean;
+    const hash = crypto.createHash('sha256').update(String(planType)).digest('hex').slice(0, 5).toUpperCase();
+    return `${clean.replace(/[^A-Z0-9]/g, '').slice(0, 10)}${hash}`;
+}
+
 function createCdks(count, planType) {
     const results = new Set();
     const target = Math.max(1, Math.min(Number(count) || 1, 100));
+    const tag = cdkPlanTag(planType);
     while (results.size < target) {
-        results.add(`${CDK_PREFIX}${randomCdkSuffix()}-${planType.toUpperCase()}`);
+        results.add(`${CDK_PREFIX}${randomCdkSuffix()}-${tag}`);
     }
 
     return [...results];
@@ -166,7 +180,12 @@ app.use(async (req, res, next) => {
             return res.sendFile(path.resolve(__dirname, '..', '..', 'public', 'admin-login.html'));
         }
         if (current === panelUrl) {
-            return res.sendFile(path.resolve(__dirname, '..', '..', 'public', 'admin.html'));
+            const metaTag = `<meta name="admin-login-url" content="${escapeHtmlAttribute(loginUrl)}">`;
+            const html = ADMIN_HTML_TEMPLATE.includes('</head>')
+                ? ADMIN_HTML_TEMPLATE.replace('</head>', `${metaTag}</head>`)
+                : `${metaTag}${ADMIN_HTML_TEMPLATE}`;
+            res.setHeader('Cache-Control', 'no-store');
+            return res.type('html').send(html);
         }
     } catch (_) {
         // DB 尚未就绪时交给后续路由处理
@@ -591,6 +610,7 @@ app.get('/api/admin/gpt-api', handle(async (req, res) => {
             orbitcard_bins: cfg.orbitcard_bins,
             orbitcard_payment_regions: cfg.orbitcard_payment_regions,
             orbitcard_plan_prices: cfg.orbitcard_plan_prices,
+            orbitcard_dynamic_plans: cfg.orbitcard_dynamic_plans || [],
             orbitcard_secret_configured: Boolean(String(process.env.ORBITCARD_API_SECRET || '').trim()),
             enabled: cfg.enabled,
             base_url: cfg.base_url,
@@ -723,7 +743,7 @@ app.post('/api/admin/change-email', handle(async (req, res) => {
 }, 400));
 function cdkPlanFilter(req, res) {
     const planType = req.query.plan_type || '';
-    if (typeof planType !== 'string' || (planType && !PLAN_TYPES.includes(planType))) {
+    if (typeof planType !== 'string' || (planType && !isSupportedPlanType(planType, { allowLegacy: false, allowDynamic: true }))) {
         res.status(400).json({ success: false, message: '无效的 CDK 套餐筛选条件' });
         return null;
     }
@@ -733,19 +753,26 @@ function cdkPlanFilter(req, res) {
 async function liveCdkPlans() {
     const result = await gptApi.fetchPlans(await store.getGptApiConfig());
     if (!result.success || !Array.isArray(result.plans)) throw new Error(result.error || 'Orbitcard 套餐目录读取失败');
-    return PLAN_TYPES.map(type => {
-        const plan = result.plans.find(item => item.type === PROVIDER_PLANS[type]);
-        return plan ? { type, name: String(plan.name || type).slice(0, 128) } : null;
-    }).filter(Boolean);
+    const plans = listSupportedCatalogPlans(result.plans);
+    if (typeof store.saveOrbitcardDynamicPlans === 'function') {
+        const dynamicPlans = plans.filter(plan => isDynamicGptPlanType(plan.type));
+        await store.saveOrbitcardDynamicPlans(dynamicPlans).catch(() => {});
+    }
+    return plans;
 }
 
 async function verifyLiveCdkPlan(value) {
-    const type = normalizePlanType(value, { allowLegacy: false });
+    const type = normalizePlanType(value, { allowLegacy: false, allowDynamic: true });
     if (!(await liveCdkPlans()).some(plan => plan.type === type)) {
         throw new Error('Orbitcard 当前未开放所选套餐，无法生成或导入 CDK');
     }
     return type;
 }
+
+app.get('/api/admin/orbitcard/plans', async (req, res) => {
+    try { await ensureStoreReady(); res.set('Cache-Control', 'no-store'); res.json({ success: true, plans: await liveCdkPlans() }); }
+    catch (error) { res.status(503).json({ success: false, message: error.message }); }
+});
 
 app.get('/api/admin/cdks/plans', requireSecondaryAuth, async (req, res) => {
     try { await ensureStoreReady(); res.set('Cache-Control', 'no-store'); res.json({ success: true, plans: await liveCdkPlans() }); }

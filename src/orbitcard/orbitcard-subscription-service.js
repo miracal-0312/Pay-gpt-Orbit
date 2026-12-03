@@ -1,7 +1,7 @@
 'use strict';
 
 const { validOrder } = require('../payments/orbitcard-cdk');
-const { PROVIDER_PLANS, paymentPlan } = require('../config/plan-registry');
+const { providerPlanType, isSupportedCatalogPlan } = require('../config/plan-registry');
 const { CardPreparationError } = require('./orbitcard-card-policy');
 const { parseSession } = require('../payments/session-input');
 const { paymentRegion } = require('../config/orbitcard-config');
@@ -36,20 +36,20 @@ function contradictorySubmission(result, expected, matches) {
 module.exports = function createSubscriptionService(provider, audit = () => {}) {
     const record = (cfg, event, text, data) => audit({ jobKey: cfg.auditJobKey || '', source: 'orbitcard', event, text, data });
     async function requirePlan(cfg, planType) {
-        const plan = PROVIDER_PLANS[paymentPlan(planType)];
+        const plan = providerPlanType(planType);
         const result = await provider.fetchPlans(cfg);
         if (!result.success) throw new CardPreparationError(result.error || 'Orbitcard 套餐查询失败，请稍后重试');
-        if (!(result.plans || []).some(item => item.type === plan)) throw new CardPreparationError('Orbitcard 当前未开放此套餐');
+        if (!(result.plans || []).some(item => isSupportedCatalogPlan(item) && item.type === plan)) throw new CardPreparationError('Orbitcard 当前未开放此套餐');
         record(cfg, 'payment_plan_selected', '已核对当前支付套餐在卡台开放', { plan_type: plan });
         return plan;
     }
     async function requireRegion(cfg, planType) {
         const region = paymentRegion(cfg, planType);
         if (!region) {
-            record(cfg, 'payment_region_selected', '使用卡台默认地区；下单省略地区参数', { plan_type: PROVIDER_PLANS[paymentPlan(planType)], payment_region: null });
+            record(cfg, 'payment_region_selected', '使用卡台默认地区；下单省略地区参数', { plan_type: providerPlanType(planType), payment_region: null });
             return;
         }
-        const plan = PROVIDER_PLANS[paymentPlan(planType)];
+        const plan = providerPlanType(planType);
         const result = await provider.request(cfg, 'getSubscriptionPaymentRegions', { plan_type: plan });
         if (!result.success) throw new CardPreparationError('默认充值地区查询失败，请稍后重试；尚未开卡、补款或提交订阅');
         if (result.data?.plan_type !== plan || !Array.isArray(result.data?.payment_regions)) {
@@ -61,7 +61,7 @@ module.exports = function createSubscriptionService(provider, audit = () => {}) 
         record(cfg, 'payment_region_selected', '已确认指定支付地区可用', { plan_type: plan, payment_region: region });
     }
     function validate({ cfg, identity, planType, session }) {
-        const plan = PROVIDER_PLANS[paymentPlan(planType)];
+        const plan = providerPlanType(planType);
         if (typeof identity !== 'string' || !identity || identity.length > 128 || /[\s\x00-\x1f]/.test(identity)) {
             throw new CardPreparationError('订阅订单编号无效');
         }

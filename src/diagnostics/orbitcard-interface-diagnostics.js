@@ -3,12 +3,12 @@ const crypto = require('node:crypto');
 const { OPERATIONS } = require('../orbitcard/orbitcard-api-contract');
 const { normalizeBaseUrl } = require('../config/orbitcard-config');
 const { CardPreparationError, cardScope } = require('../orbitcard/orbitcard-card-policy');
-const { PROVIDER_PLANS, paymentPlan } = require('../config/plan-registry');
+const { PROVIDER_PLANS, isSupportedCatalogPlan, providerPlanType } = require('../config/plan-registry');
 const { validOrder } = require('../payments/orbitcard-cdk');
 const { normalizeCard } = require('../orbitcard/orbitcard-cards-client');
 
 const LABELS = Object.freeze({ getAccountBalance: '账户余额', getProductCode: '开卡产品',
-    getSubscriptionPlans: '订阅套餐', getSubscriptionPaymentRegions: '四档支付地区', getSubscription: '待确认订阅订单',
+    getSubscriptionPlans: '订阅套餐', getSubscriptionPaymentRegions: '各套餐支付地区', getSubscription: '待确认订阅订单',
     getCardList: '卡片列表', cardDetail: '卡片详情', cardTransaction: '消费交易', getCardFlow: '卡片充值流水',
     createCard: '手动开卡', rechargeCard: '卡片补款', deleteCard: '卡片注销', createSubscription: '创建订阅' });
 const CARD_OPERATIONS = new Set(['cardDetail', 'cardTransaction', 'getCardFlow']);
@@ -74,7 +74,7 @@ module.exports = function createInterfaceDiagnostics({ store, provider = require
         if (operation === 'getSubscriptionPlans') {
             if (typeof data?.enabled !== 'boolean' || !Array.isArray(data.plans)) throw Error('shape');
             return { enabled: data.enabled, plan_count: data.plans.length,
-                supported_plans: data.plans.map(row => row?.type).filter(type => Object.values(PROVIDER_PLANS).includes(type)) };
+                supported_plans: data.plans.filter(isSupportedCatalogPlan).map(row => row.type) };
         }
         if (operation === 'getSubscriptionPaymentRegions') {
             if (data?.plan_type !== body.plan_type || !Array.isArray(data.payment_regions)) throw Error('shape');
@@ -141,10 +141,18 @@ module.exports = function createInterfaceDiagnostics({ store, provider = require
                 checks: (result.checks || []).map(check => ({ name: String(check.name).slice(0, 80), status: check.status === 'passed' ? 'passed' : 'failed' })) });
         }
         if (operation === 'getSubscriptionPaymentRegions') {
-            const checks = await Promise.all(Object.values(PROVIDER_PLANS).map(async plan_type =>
+            const extra = [...new Set([
+                ...(Array.isArray(cfg.orbitcard_dynamic_plans) ? cfg.orbitcard_dynamic_plans.map(item => item?.type) : []),
+                ...Object.keys(cfg.orbitcard_plan_prices || {}),
+                ...Object.keys(cfg.orbitcard_payment_regions || {})
+            ].filter(Boolean).map(plan => {
+                try { return providerPlanType(plan); } catch (_) { return null; }
+            }).filter(Boolean))];
+            const planTypes = [...new Set([...Object.values(PROVIDER_PLANS), ...extra])];
+            const checks = await Promise.all(planTypes.map(async plan_type =>
                 ({ plan_type, ...await read(cfg, operation, { plan_type }) })));
             return finish({ status: checks.every(check => check.status === 'passed') ? 'passed' : 'failed',
-                message: '四档套餐各查询一次；每档结果见明细', checks });
+                message: `共 ${planTypes.length} 档套餐各查询一次；每档结果见明细`, checks });
         }
         let body = {}, expected;
         if (operation === 'getCardList') body = { page: 1, page_size: 100 };
@@ -158,7 +166,7 @@ module.exports = function createInterfaceDiagnostics({ store, provider = require
             const order = await selectedOrder(cfg);
             if (!order) return finish({ status: 'skipped', message: '当前平台及 API 身份没有待确认的订阅订单' });
             let planType;
-            try { planType = PROVIDER_PLANS[paymentPlan(order.plan_type)]; }
+            try { planType = providerPlanType(order.plan_type); }
             catch { return finish({ status: 'skipped', message: '本地原订单套餐无法识别，未发送查询' }); }
             expected = { clientOrderNo: order.client_order_no, orderId: order.task_no || undefined, planType, cardId: Number(order.card_id) };
             body = order.task_no ? { task_no: order.task_no } : { client_order_no: order.client_order_no };

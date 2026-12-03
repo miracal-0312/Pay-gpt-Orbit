@@ -54,13 +54,14 @@ test('manifest covers 13 interfaces and uses the saved target and ordered card d
     assert.equal(f.calls.length, 0); assert.ok(!JSON.stringify(result).includes(cfg.api_key));
 });
 
-test('each registered read is called exactly once except the four explicit region subchecks', async () => {
+test('each registered read is called exactly once except the explicit per-plan region subchecks', async () => {
     const f = fixture({ cdk: [order()] });
+    const planCount = Object.values(PROVIDER_PLANS).length;
     for (const [operation, spec] of Object.entries(OPERATIONS).filter(([, spec]) => !spec.write)) {
         const previous = f.calls.length, result = await f.service.run({ operation });
         assert.equal(result.success, true); assert.equal(result.result.status, 'passed', operation);
         assert.equal(result.result.mode, 'live_read'); assert.equal(result.result.path, spec.path);
-        assert.equal(f.calls.length - previous, operation === 'getSubscriptionPaymentRegions' ? 4 : 1);
+        assert.equal(f.calls.length - previous, operation === 'getSubscriptionPaymentRegions' ? planCount : 1);
         assert.ok(f.calls.slice(previous).every(call => call.operation === operation));
         if (operation === 'getSubscriptionPaymentRegions') assert.deepEqual(result.result.checks.map(row => row.plan_type), Object.values(PROVIDER_PLANS));
         else { assert.equal(result.result.http_status, 200); assert.equal(result.result.platform_code, 0); }
@@ -179,7 +180,8 @@ test('each region is attempted once and an individual failure remains visible', 
     const f = fixture({ response: (_, body) => body.plan_type === 'gpt-pro-20x' ? { success: false, status: 403, code: 4 }
         : { success: true, status: 200, code: 0, data: { plan_type: body.plan_type, payment_regions: [{ code: 'US' }] } } });
     const { result } = await f.service.run({ operation: 'getSubscriptionPaymentRegions' });
-    assert.equal(result.status, 'failed'); assert.equal(result.checks.length, 4); assert.equal(f.calls.length, 4);
+    const planCount = Object.values(PROVIDER_PLANS).length;
+    assert.equal(result.status, 'failed'); assert.equal(result.checks.length, planCount); assert.equal(f.calls.length, planCount);
     assert.equal(result.checks.filter(row => row.status === 'failed').length, 1);
 });
 

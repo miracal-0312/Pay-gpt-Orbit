@@ -15,7 +15,7 @@ module.exports = function createOrbitcardCdkStore({ withTransaction, runQuery, r
         let snapshot;
         try { snapshot = JSON.parse(input.gptApiRaw || task.gpt_api_raw || '{}'); } catch (_) { return { applied: false }; }
         const expected = { clientOrderNo: task.orbitcard_client_order_no, orderId: task.gpt_api_order_id || input.gptApiOrderId,
-            cardId: task.orbitcard_card_id, planType: require('../config/plan-registry').PROVIDER_PLANS[planFor(task.orbitcard_plan_type)], email: task.orbitcard_email };
+            cardId: task.orbitcard_card_id, planType: require('../config/plan-registry').providerPlanType(task.orbitcard_plan_type), email: task.orbitcard_email };
         let previous;
         try { previous = JSON.parse(task.gpt_api_raw || '{}'); } catch (_) { previous = null; }
         // Manual delivery is not provider evidence. Only a verified original
@@ -182,7 +182,7 @@ module.exports = function createOrbitcardCdkStore({ withTransaction, runQuery, r
                 try { snapshot = JSON.parse(gptApiRaw || task.gpt_api_raw || '{}'); } catch (_) { return { applied: false, status: task.status }; }
                 const expected = { orderId: task.gpt_api_order_id || gptApiOrderId,
                     clientOrderNo: task.orbitcard_client_order_no, cardId: task.orbitcard_card_id,
-                    planType: require('../config/plan-registry').PROVIDER_PLANS[planFor(task.orbitcard_plan_type)], email: task.orbitcard_email };
+                    planType: require('../config/plan-registry').providerPlanType(task.orbitcard_plan_type), email: task.orbitcard_email };
                 const verified = orbitcardState === 'success' ? confirmedSuccess(snapshot, expected)
                     : orbitcardState === 'failed' ? confirmedFailure(snapshot, expected) : confirmedRejection(snapshot, expected);
                 if (!verified || await hasPendingPreparation(task, options)) return { applied: false, status: task.status };
@@ -304,7 +304,7 @@ module.exports = function createOrbitcardCdkStore({ withTransaction, runQuery, r
                 throw new Error('失败订单归属不一致，不能自动重试');
             }
             const expected = { clientOrderNo, orderId, cardId: card,
-                planType: require('../config/plan-registry').PROVIDER_PLANS[planFor(task.orbitcard_plan_type)], email: task.orbitcard_email };
+                planType: require('../config/plan-registry').providerPlanType(task.orbitcard_plan_type), email: task.orbitcard_email };
             if (!confirmedFailure(failure, expected) || await hasPendingPreparation(task, options)) {
                 throw new Error('缺少归属一致的已确认失败证据，或原资金仍待核对，保留原订单');
             }
@@ -346,7 +346,7 @@ module.exports = function createOrbitcardCdkStore({ withTransaction, runQuery, r
             }
             const failure = JSON.parse(task.gpt_api_raw || '{}');
             if (!retryableFailure(failure, { orderId: task.gpt_api_order_id, clientOrderNo: task.orbitcard_client_order_no,
-                cardId: task.orbitcard_card_id, planType: require('../config/plan-registry').PROVIDER_PLANS[planFor(task.orbitcard_plan_type)], email })) return null;
+                cardId: task.orbitcard_card_id, planType: require('../config/plan-registry').providerPlanType(task.orbitcard_plan_type), email })) return null;
             if (await hasPendingPreparation(task, options)) return null;
             const next = await createTaskLog({ tokenPreview: email, cdkCode: cdk, status: 'running', progress: 3 }, options);
             const root = task.orbitcard_retry_root_job_key || jobKey;
@@ -391,7 +391,7 @@ module.exports = function createOrbitcardCdkStore({ withTransaction, runQuery, r
             if (legacyRetry) {
                 try { mayRelease = confirmedFailure(JSON.parse(task.gpt_api_raw || '{}'), {
                     orderId: task.gpt_api_order_id, clientOrderNo: task.orbitcard_client_order_no,
-                    cardId: task.orbitcard_card_id, planType: require('../config/plan-registry').PROVIDER_PLANS[planFor(task.orbitcard_plan_type)],
+                    cardId: task.orbitcard_card_id, planType: require('../config/plan-registry').providerPlanType(task.orbitcard_plan_type),
                     email: task.orbitcard_email }); } catch (_) { mayRelease = false; }
             }
             if (mayRelease) await settleCardUse(jobKey, 'failed', options);

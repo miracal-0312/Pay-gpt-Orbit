@@ -12,7 +12,9 @@ function fixture({ unknown = false, pendingAllocation = false, now = Date.now, q
         orbitcard_plan_prices: { plus: '20.00', pro100: '100.00', pro200: '200.00', pro500: '500.00' } };
     const plans = [
         { type: 'gpt-go', name: 'Go' }, { type: 'gpt-plus', name: 'Plus' },
-        { type: 'gpt-credits-250', name: '250 credits' }
+        { type: 'chatgptteamplan-month', name: 'Team 月付', requires_seat_quantity: true },
+        { type: 'grok-super-monthly', name: 'Grok', service_code: 'grok' },
+        { type: 'gpt-credits-250', name: '250 credits', category: 'credits' }
     ];
     const store = { acquirePaymentLock: require('./helpers/payment-locks.cjs')().acquirePaymentLock,
         assertPaymentAllowed: async jobKey => {
@@ -386,13 +388,15 @@ test('manual payment stages and all upstream preparation calls share one durable
     assert.ok(!JSON.stringify(f.auditEntries).includes('secret-session'));
 });
 
-test('test mode uses only Plus and Pro plans and charges once without a CDK', async () => {
+test('test mode uses open standard GPT plans, excludes seat-quantity/non-GPT plans, and charges once without a CDK', async () => {
     process.env.ORBITCARD_API_KEY = 'key'; process.env.ORBITCARD_API_SECRET = 'secret';
     const { service, calls, created, orders, allocations, cfg } = fixture();
     cfg.enabled = false; // Public new-order switch does not disable an authenticated administrator test.
     const catalog = await service.catalog();
-    assert.deepEqual(catalog.plans.map(x => x.type), ['gpt-plus']);
-    await assert.rejects(service.create({ requestId: id, planType: 'gpt-credits-250', cardId: 12,
+    assert.deepEqual(catalog.plans.map(x => x.type), ['gpt-go', 'gpt-plus', 'gpt-credits-250']);
+    await assert.rejects(service.create({ requestId: id, planType: 'chatgptteamplan-month', cardId: 12,
+        mode: 'test', cdkCode: '', session, authorized: true, adminEmail: 'admin@example.com' }), /未对该 API Key 开放/);
+    await assert.rejects(service.create({ requestId: id, planType: 'grok-super-monthly', cardId: 12,
         mode: 'test', cdkCode: '', session, authorized: true, adminEmail: 'admin@example.com' }), /未对该 API Key 开放/);
     await service.create({ requestId: id, planType: 'gpt-plus', cardId: 12,
         mode: 'test', cdkCode: '', session, authorized: true, adminEmail: 'admin@example.com' });

@@ -11,7 +11,7 @@ const emailNotifications = require('./integrations/email-notifications')({ store
     mailer: require('./integrations/smtp-mailer').createMailer(), provider: require('./orbitcard/orbitcard-client'),
     audit: entry => runtimeLog.push(entry) });
 const adminAuth = require('./http/admin-auth');
-const { PLAN_LABELS, PROVIDER_TO_PLAN } = require('./config/plan-registry');
+const { BUILTIN_PLANS, PROVIDER_TO_PLAN, isDynamicGptPlanType, planLabel } = require('./config/plan-registry');
 const { projectBusinessOrder } = require('./payments/order-business-status');
 const { buildCustomerGuidance } = require('./payments/customer-error-guide');
 const { notifyTelegramEvent } = require('./integrations/telegram-notify');
@@ -51,7 +51,7 @@ function publicOrder(task) {
         queued: manualResult ? false : waitingQueue.has(task.job_key), ...queueFeedback(manualResult || manuallyRedeemed ? '' : task.message),
         progress: manualResult === 'success' || !manualResult && manuallyRedeemed ? 100 : manualResult === 'failed' ? 0 : Number(task.progress || 0),
         target_email: task.orbitcard_email || null,
-        plan_type: planType, plan_label: PLAN_LABELS[planType] || planType,
+        plan_type: planType, plan_label: planType ? planLabel(planType) : null,
         order_id: task.gpt_api_order_id || null, client_order_no: task.orbitcard_client_order_no || null,
         cdk_state: cdkState,
         guidance,
@@ -90,12 +90,41 @@ app.use(createRequestGuard());
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '256kb' }));
 require('./http/admin-http')(app, { store, ensureStoreReady, getTotalActiveJobs: () => waitingQueue.activeCount(), cardService, manualService, emailNotifications });
 
+async function publicPlans() {
+    const cfg = typeof store.getGptApiConfig === 'function' ? await store.getGptApiConfig() : {};
+    const plans = BUILTIN_PLANS.map(plan => ({
+        type: plan.type, label: plan.label, short_label: plan.shortLabel, category: plan.category, badge: plan.badge
+    }));
+    const seen = new Set(plans.map(plan => plan.type));
+    for (const item of Array.isArray(cfg?.orbitcard_dynamic_plans) ? cfg.orbitcard_dynamic_plans : []) {
+        if (!item || !isDynamicGptPlanType(item.type) || seen.has(item.type)) continue;
+        seen.add(item.type);
+        plans.push({ type: item.type, label: item.label || item.name || item.type,
+            short_label: item.name || item.type, category: item.category === 'credits' ? 'credits' : 'subscription',
+            badge: item.badge || (item.category === 'credits' ? 'CREDITS' : 'GPT') });
+    }
+    for (const [key, value] of Object.entries(cfg?.orbitcard_plan_prices || {})) {
+        if (!value || !isDynamicGptPlanType(key) || seen.has(key)) continue;
+        seen.add(key);
+        const credits = /credits/i.test(key);
+        plans.push({ type: key, label: planLabel(key), short_label: key,
+            category: credits ? 'credits' : 'subscription', badge: credits ? 'CREDITS' : 'GPT' });
+    }
+    return plans;
+}
 app.get('/api/public/runtime', async (req, res, next) => {
     try {
         await ensureStoreReady();
         res.json({ success: true, provider: 'orbitcard', runtime: { active_foreground_jobs: waitingQueue.activeCount(),
             waiting_jobs: waitingQueue.count, max_waiting_jobs: 1,
-            max_foreground_jobs: await store.getMaxConcurrentActivations() } });
+            max_foreground_jobs: await store.getMaxConcurrentActivations() }, plans: await publicPlans() });
+    } catch (error) { next(error); }
+});
+app.get('/api/public/plans', async (req, res, next) => {
+    try {
+        await ensureStoreReady();
+        res.set('Cache-Control', 'no-store');
+        res.json({ success: true, plans: await publicPlans() });
     } catch (error) { next(error); }
 });
 app.get('/api/health', async (req, res) => {
@@ -149,7 +178,7 @@ async function describeCdk(cdk) {
     });
     const message = manualResult === 'success' ? '订单已由人工售后完成交付' : manualResult === 'failed' ? '订单已由人工确认失败，请联系客服处理'
         : code.manual_redeemed_at ? '卡密已由人工售后核销' : task?.message || (code.used_at ? 'CDK 已使用' : 'CDK 可兑换');
-    return { type: code.type, plan_type: code.plan_type, plan_label: PLAN_LABELS[code.plan_type] || code.plan_type,
+    return { type: code.type, plan_type: code.plan_type, plan_label: code.plan_type ? planLabel(code.plan_type) : null,
         status: manualResult || (code.manual_redeemed_at ? 'success' : task ? task.orbitcard_state === 'retry_waiting' ? 'retry' : task.status === 'running' ? 'processing' : task.status : code.used_at ? 'used' : 'unused'),
         business_status, business_result, business_closed_at,
         cdk_state: manualResult === 'success' || code.manual_redeemed_at || !manualResult && task?.orbitcard_state === 'success' ? 'redeemed'

@@ -136,7 +136,16 @@ async function fetchPlans(cfg) {
     const res = await request(cfg, 'getSubscriptionPlans');
     if (!res.success) return res;
     const plans = res.data?.enabled === true && Array.isArray(res.data.plans)
-        ? res.data.plans.map(p => ({ type: p.type, name: p.name, key: p.type, enabled: true })) : [];
+        ? res.data.plans.map(p => ({
+            type: p.type,
+            name: p.name,
+            key: p.type,
+            category: typeof p.category === 'string' ? p.category : 'subscription',
+            service_code: typeof p.service_code === 'string' ? p.service_code : 'chatgpt',
+            requires_seat_quantity: p.requires_seat_quantity === true,
+            fee_configured: p.fee_configured !== false,
+            enabled: true
+        })) : [];
     return { ...res, plans };
 }
 

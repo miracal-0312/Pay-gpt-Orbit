@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const { cdkLockKey, manualLockKeys } = require('./payment-execution-lock');
 const { cardScope, planFor } = require('../orbitcard/orbitcard-card-policy');
-const { PROVIDER_PLANS } = require('../config/plan-registry');
+const { providerPlanType } = require('../config/plan-registry');
 const { confirmedSuccess, confirmedFailure, confirmedRejection } = require('./payment-retry-policy');
 const { sanitize } = require('../logging/log-safety');
 const { projectBusinessOrder } = require('./order-business-status');
@@ -141,7 +141,7 @@ module.exports = function createOrderManualControl(store) {
         return null;
     }
     function subscriptionEvidence(kind, ctx) {
-        const expected = { clientOrderNo: ctx.client, cardId: ctx.cardId, planType: PROVIDER_PLANS[ctx.plan],
+        const expected = { clientOrderNo: ctx.client, cardId: ctx.cardId, planType: ctx.plan ? providerPlanType(ctx.plan) : undefined,
             orderId: kind === 'task' ? ctx.row.gpt_api_order_id : ctx.row.task_no,
             email: kind === 'task' ? ctx.row.orbitcard_email : ctx.row.target_email };
         let snapshot = {}, malformed = false;
@@ -162,7 +162,7 @@ module.exports = function createOrderManualControl(store) {
         if (ctx.row.manual_result === 'success' || ctx.status === 'success' || ctx.state === 'success' || ctx.uses.some(use => use.state === 'consumed')) return true;
         try {
             return confirmedSuccess(JSON.parse(kind === 'task' ? ctx.row.gpt_api_raw || '{}' : ctx.row.snapshot || '{}'), {
-                clientOrderNo: ctx.client, cardId: ctx.cardId, planType: PROVIDER_PLANS[ctx.plan],
+                clientOrderNo: ctx.client, cardId: ctx.cardId, planType: ctx.plan ? providerPlanType(ctx.plan) : undefined,
                 orderId: kind === 'task' ? ctx.row.gpt_api_order_id : ctx.row.task_no,
                 email: kind === 'task' ? ctx.row.orbitcard_email : ctx.row.target_email
             });

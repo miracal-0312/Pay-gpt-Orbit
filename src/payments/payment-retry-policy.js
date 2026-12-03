@@ -56,7 +56,7 @@ function retryableTask(task) {
             && Number.isSafeInteger(attempt) && attempt >= 1 && attempt < MAX_PAYMENT_ATTEMPTS
             && retryableFailure(JSON.parse(task.gpt_api_raw || '{}'), {
             orderId: task.gpt_api_order_id, clientOrderNo: task.orbitcard_client_order_no, cardId: task.orbitcard_card_id,
-            planType: require('../config/plan-registry').PROVIDER_PLANS[require('../config/plan-registry').paymentPlan(task.orbitcard_plan_type)],
+            planType: require('../config/plan-registry').providerPlanType(task.orbitcard_plan_type),
             email: task.orbitcard_email
         });
     } catch (_) { return false; }

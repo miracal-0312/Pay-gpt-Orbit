@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const { confirmedSuccess, confirmedFailure, confirmedRejection } = require('../payments/payment-retry-policy');
-const { PLAN_LABELS, PROVIDER_PLANS, paymentPlan } = require('../config/plan-registry');
+const { planLabel, providerPlanType, paymentPlan } = require('../config/plan-registry');
 const { classifyFailure } = require('../orbitcard/orbitcard-error-policy');
 const { cardScope } = require('../orbitcard/orbitcard-card-policy');
 const money = require('../orbitcard/orbitcard-money');
@@ -17,7 +17,7 @@ function orderEvent(row, targetEmail) {
     try { snapshot = JSON.parse(row.snapshot || '{}'); } catch (_) { /* Unknown proof cannot claim success. */ }
     try { plan = paymentPlan(row.plan_type); } catch (_) { plan = null; }
     const expected = { clientOrderNo:row.client_order_no,orderId:row.order_no,cardId:row.card_id,
-        planType:plan ? PROVIDER_PLANS[plan] : row.plan_type,email:row.target_email };
+        planType:plan ? providerPlanType(plan) : row.plan_type,email:row.target_email };
     let type, subject, result;
     if (row.state === 'success') {
         if (!confirmedSuccess(snapshot, expected)) return null;
@@ -34,7 +34,7 @@ function orderEvent(row, targetEmail) {
         ? `${new Date(updated).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}（北京时间）` : '未记录';
     const lines = [result,'',`来源：${source}`,`任务：${identifier(row.business_key)}`,
         `平台订单：${identifier(row.order_no)}`,`本次请求：${identifier(row.client_order_no)}`,
-        `套餐：${plan ? PLAN_LABELS[plan] : '未识别套餐'}`,`账号邮箱：${emailAddress(row.target_email)}`,`结果时间：${time}`];
+        `套餐：${plan ? planLabel(plan) : '未识别套餐'}`,`账号邮箱：${emailAddress(row.target_email)}`,`结果时间：${time}`];
     if (type === 'order_success' && Number.isFinite(snapshot?.payment?.amount) && snapshot.payment.amount >= 0
         && /^[A-Z]{3}$/.test(snapshot.payment.currency)) {
         lines.push(`平台返回支付金额：${snapshot.payment.amount} ${snapshot.payment.currency}`);

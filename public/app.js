@@ -15,10 +15,32 @@ function publicText(text) {
         ? `${value}；请联系客服处理` : value;
 }
 function message(text, type = '') { $('statusMessage').textContent = publicText(text); $('statusMessage').className = `message ${type}`; }
+let activePlanType = '';
 function highlightPlan(planType) {
+    activePlanType = planType || '';
     for (const card of document.querySelectorAll('.plan')) {
-        card.classList?.toggle('active', Boolean(planType && card.dataset?.plan === planType));
+        card.classList?.toggle('active', Boolean(activePlanType && card.dataset?.plan === activePlanType));
     }
+}
+function renderPublicPlans(plans) {
+    const grid = $('planGrid');
+    if (!grid || !Array.isArray(plans) || !plans.length || typeof grid.replaceChildren !== 'function') return;
+    const cards = [];
+    for (const [index, plan] of plans.entries()) {
+        if (!plan || typeof plan.type !== 'string' || !plan.type) continue;
+        const card = document.createElement('div');
+        card.className = 'plan';
+        if (card.dataset) card.dataset.plan = plan.type;
+        else card.dataset = { plan: plan.type };
+        if (activePlanType && activePlanType === plan.type) card.className = 'plan active';
+        const small = document.createElement('small');
+        small.textContent = `${String(index + 1).padStart(2, '0')} / ${publicText(plan.badge || (plan.category === 'credits' ? 'CREDITS' : 'GPT'))}`;
+        const title = document.createElement('h3');
+        title.textContent = publicText(plan.label || plan.short_label || plan.type);
+        if (typeof card.append === 'function') card.append(small, title);
+        cards.push(card);
+    }
+    if (cards.length) grid.replaceChildren(...cards);
 }
 function clearGuidance() {
     const box = $('guidanceBox');
@@ -383,7 +405,13 @@ $('refreshBtn').addEventListener('click', startTracking);
 async function runtime() {
     if (runtimeBusy || document.hidden) return;
     runtimeBusy = true;
-    try { const data = await requestJson('/api/public/runtime'); if (data.success) $('runtimeInfo').textContent = `当前处理任务 ${data.runtime.active_foreground_jobs} / ${data.runtime.max_foreground_jobs} · 排队等待 ${data.runtime.waiting_jobs ?? 0} / ${data.runtime.max_waiting_jobs ?? 1}`; }
+    try {
+        const data = await requestJson('/api/public/runtime');
+        if (data.success) {
+            $('runtimeInfo').textContent = `当前处理任务 ${data.runtime.active_foreground_jobs} / ${data.runtime.max_foreground_jobs} · 排队等待 ${data.runtime.waiting_jobs ?? 0} / ${data.runtime.max_waiting_jobs ?? 1}`;
+            if (Array.isArray(data.plans) && data.plans.length) renderPublicPlans(data.plans);
+        }
+    }
     catch (_) { $('runtimeInfo').textContent = '服务状态暂不可用'; }
     finally { runtimeBusy = false; }
 }

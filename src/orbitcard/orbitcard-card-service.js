@@ -235,6 +235,9 @@ module.exports = function createCardService({ store, audit, sleep = ms => new Pr
     }
 
     async function pendingCardIssues(locked, includeReleased = false) {
+        if (typeof locked.listPendingIssues === 'function') {
+            return locked.listPendingIssues(includeReleased);
+        }
         const pending = [];
         for (const plan of PLAN_TYPES) {
             const issue = await locked.pendingIssue(plan, includeReleased);

@@ -4,7 +4,7 @@ const poolPolicy = require('../orbitcard/orbitcard-pool');
 const crypto = require('node:crypto');
 const { parseSession } = require('../payments/session-input');
 const { confirmedSuccess } = require('../payments/payment-retry-policy');
-const { PLAN_TYPES, PROVIDER_PLANS, paymentPlan } = require('../config/plan-registry');
+const { PLAN_TYPES, isSupportedCatalogPlan, paymentPlan, providerPlanType } = require('../config/plan-registry');
 const { paymentRegion, planPrice } = require('../config/orbitcard-config');
 const { CardBusyError, CardPreparationError, INACTIVE_CARD_STATUSES } = require('../orbitcard/orbitcard-card-policy');
 const { validateRequest } = require('../orbitcard/orbitcard-api-contract');
@@ -52,10 +52,10 @@ module.exports = function createDiagnostics({ store, audit, provider = require('
         async function plans() {
             const response = await provider.fetchPlans(cfg);
             if (!response.success) throw new CardPreparationError('卡台套餐查询失败，请检查订阅读取权限');
-            result.plans = (response.plans || []).filter(item => Object.values(PROVIDER_PLANS).includes(item.type))
+            result.plans = (response.plans || []).filter(isSupportedCatalogPlan)
                 .map(item => ({ type: item.type, name: String(item.name || item.type).slice(0,128) }));
-            if (stage !== 'plans' && !result.plans.some(item => item.type === PROVIDER_PLANS[plan])) throw new CardPreparationError('当前套餐未在卡台开放');
-            return { plans: result.plans, selected_plan: plan ? PROVIDER_PLANS[plan] : null };
+            if (stage !== 'plans' && !result.plans.some(item => item.type === providerPlanType(plan))) throw new CardPreparationError('当前套餐未在卡台开放');
+            return { plans: result.plans, selected_plan: plan ? providerPlanType(plan) : null };
         }
         async function balance() {
             const response = await provider.request(cfg, 'getAccountBalance');
@@ -65,8 +65,9 @@ module.exports = function createDiagnostics({ store, audit, provider = require('
             return { available_balance: result.available_balance };
         }
         async function regions() {
-            const response = await provider.request(cfg, 'getSubscriptionPaymentRegions', { plan_type: PROVIDER_PLANS[plan] });
-            if (!response.success || response.data?.plan_type !== PROVIDER_PLANS[plan] || !Array.isArray(response.data?.payment_regions)) {
+            const providerPlan = providerPlanType(plan);
+            const response = await provider.request(cfg, 'getSubscriptionPaymentRegions', { plan_type: providerPlan });
+            if (!response.success || response.data?.plan_type !== providerPlan || !Array.isArray(response.data?.payment_regions)) {
                 throw new CardPreparationError('当前套餐地区读取失败或响应不匹配');
             }
             const selected = paymentRegion(cfg, plan);
@@ -151,8 +152,12 @@ module.exports = function createDiagnostics({ store, audit, provider = require('
         }
         async function opening() {
             if (!cfg.enabled) throw new CardPreparationError('当前接单配置未开启，自动开卡不可用');
-            for (const type of PLAN_TYPES) {
-                if (await cardMethods.pendingIssue(type)) throw new CardBusyError('有待确认的开卡申请，模拟停在确认原申请');
+            if (typeof cardMethods.listPendingIssues === 'function') {
+                if ((await cardMethods.listPendingIssues()).length) throw new CardBusyError('有待确认的开卡申请，模拟停在确认原申请');
+            } else {
+                for (const type of new Set([...PLAN_TYPES, ...(plan ? [plan] : [])])) {
+                    if (await cardMethods.pendingIssue(type)) throw new CardBusyError('有待确认的开卡申请，模拟停在确认原申请');
+                }
             }
             const products = await cards.products(cfg);
             const selected = cards.chooseOpeningProduct(products, cfg, (await cardMethods.listIssues())[0]?.product_code);
@@ -215,8 +220,12 @@ module.exports = function createDiagnostics({ store, audit, provider = require('
         if (!await step('config', '读取已保存的平台配置', async () => {
             cfg = { ...await store.getGptApiConfig(), auditJobKey: traceId };
             if (stage !== 'plans' && stage !== 'balance') {
-                if (!PLAN_TYPES.includes(input.plan_type) && !Object.values(PROVIDER_PLANS).includes(input.plan_type)) throw new CardPreparationError('请选择 Plus 或三档 Pro 套餐');
-                plan = paymentPlan(input.plan_type);
+                if (typeof input.plan_type !== 'string' || !input.plan_type.trim()
+                    || ['pro_5x', 'pro_20x'].includes(input.plan_type.trim().toLowerCase())) {
+                    throw new CardPreparationError('请选择有效的 GPT 套餐');
+                }
+                try { plan = paymentPlan(input.plan_type); }
+                catch (_) { throw new CardPreparationError('请选择有效的 GPT 套餐'); }
             }
             return { plan_type: plan || null };
         })) return finish();

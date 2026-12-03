@@ -1,9 +1,21 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = 'plus_admin_token', SECONDARY_KEY = 'plus_admin_secondary_token';
-const cardPlans = { plus: 'Plus', pro100: 'Pro 100', pro200: 'Pro 200', pro500: 'Pro 500' };
+const cardPlans = {
+    go: 'GO',
+    plus: 'Plus',
+    plus_50off: 'Plus 半价',
+    pro100: 'Pro 100',
+    pro200: 'Pro 200',
+    pro500: 'Pro 500',
+    credits250: '点数 250',
+    credits500: '点数 500',
+    credits1000: '点数 1000',
+    credits2500: '点数 2500'
+};
 let cdkPlans = {};
-let loginUrl = '/admin-login', selected = 'overview', savedBaseUrl = '';
+const initialLoginUrl = typeof document !== 'undefined' ? document.querySelector?.('meta[name="admin-login-url"]')?.getAttribute?.('content') : '';
+let loginUrl = typeof initialLoginUrl === 'string' && initialLoginUrl.startsWith('/') && !initialLoginUrl.startsWith('//') ? initialLoginUrl : '/admin-login', selected = 'overview', savedBaseUrl = '';
 let selectedDiagnostic = 'api';
 let cdkPlanFilter = '', cdkLoadSequence = 0, cdkLoadedFilter = null, cdkLoadedCount = 0;
 let cdkExporting = false;
@@ -175,12 +187,70 @@ async function testEmailNotifications() {
         reportError(error);
     } finally { button.disabled = false; }
 }
+function ensurePlanConfigControls(plan, label = plan) {
+    if (!plan || typeof plan !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(plan)) return;
+    if (!Object.hasOwn(cardPlans, plan)) cardPlans[plan] = label || plan;
+    else if (label && cardPlans[plan] === plan) cardPlans[plan] = label;
+    const displayName = cardPlans[plan] || plan;
+    const priceGrid = $('planPriceGrid');
+    if (priceGrid && !$(`planPrice_${plan}`)) {
+        const wrapper = document.createElement('label');
+        wrapper.append(`${displayName}（USD）`);
+        const input = document.createElement('input');
+        input.id = `planPrice_${plan}`;
+        input.setAttribute('inputmode', 'decimal');
+        input.maxLength = 23;
+        input.placeholder = '留空暂停该套餐';
+        wrapper.append(input);
+        priceGrid.append(wrapper);
+    }
+    const regionGrid = $('paymentRegionGrid');
+    if (regionGrid && !$(`paymentRegion_${plan}`)) {
+        const wrapper = document.createElement('label');
+        wrapper.append(displayName);
+        const select = document.createElement('select');
+        select.id = `paymentRegion_${plan}`;
+        select.setAttribute('aria-describedby', `regionHint_${plan}`);
+        select.append(new Option('平台默认', ''));
+        select.addEventListener('change', () => {
+            $('paymentRegionState').textContent = '地区选择已更改，请点击下方“保存配置”后生效。';
+        });
+        const hint = document.createElement('small');
+        hint.id = `regionHint_${plan}`;
+        hint.setAttribute('role', 'status');
+        hint.textContent = '尚未读取地区。';
+        wrapper.append(select, hint);
+        regionGrid.append(wrapper);
+    }
+}
+async function loadDynamicPlanCatalog(config = {}) {
+    try {
+        const data = await request('/api/admin/orbitcard/plans');
+        for (const item of Array.isArray(data?.plans) ? data.plans : []) {
+            if (!item?.type) continue;
+            const existed = Boolean($(`planPrice_${item.type}`));
+            ensurePlanConfigControls(item.type, item.name || item.label || item.type);
+            if (!existed) {
+                if ($(`planPrice_${item.type}`)) $(`planPrice_${item.type}`).value = config.orbitcard_plan_prices?.[item.type] || '';
+                if ($(`paymentRegion_${item.type}`)) renderPaymentRegionOptions(item.type, [], config.orbitcard_payment_regions?.[item.type] || '');
+            }
+        }
+    } catch (_) { /* keep built-in and saved dynamic plans when catalog fetch is unavailable */ }
+}
 async function loadApi() {
     const { config } = await request('/api/admin/gpt-api');
     savedBaseUrl = config.base_url;
     $('apiEnabled').checked = config.enabled; $('baseUrl').value = config.base_url;
     renderOpeningChoices([], config.orbitcard_product_codes ?? (config.orbitcard_product_code ? [config.orbitcard_product_code] : []), config.orbitcard_bins || []);
     $('maxInitialAmount').value = config.orbitcard_max_initial_amount || ''; $('maxFee').value = config.orbitcard_max_fee;
+    if (typeof ensurePlanConfigControls === 'function') {
+        for (const item of Array.isArray(config.orbitcard_dynamic_plans) ? config.orbitcard_dynamic_plans : []) {
+            ensurePlanConfigControls(item.type, item.name || item.label || item.type);
+        }
+        for (const plan of new Set([...Object.keys(config.orbitcard_plan_prices || {}), ...Object.keys(config.orbitcard_payment_regions || {})])) {
+            ensurePlanConfigControls(plan, plan);
+        }
+    }
     paymentRegionLoadSequence++;
     for (const plan of Object.keys(cardPlans)) {
         $(`planPrice_${plan}`).value = config.orbitcard_plan_prices?.[plan] || '';
@@ -195,6 +265,7 @@ async function loadApi() {
     $('keyState').dataset.state = config.api_key_configured ? 'configured' : 'missing';
     $('secretState').dataset.state = config.orbitcard_secret_configured ? 'configured' : 'missing';
     if (config.api_key_configured && config.orbitcard_secret_configured) {
+        if (typeof loadDynamicPlanCatalog === 'function') await loadDynamicPlanCatalog(config);
         await Promise.all([loadCardIdPreview(), loadPaymentRegions(), loadOpeningProducts()]);
     } else {
         $('cardIdPreview').textContent = '请先在服务器环境变量中配置配对的 API Key 和 API Secret。';
@@ -263,14 +334,14 @@ function renderPaymentRegionOptions(plan, options, selectedValue) {
 async function loadPaymentRegions() {
     const sequence = ++paymentRegionLoadSequence, button = $('refreshPaymentRegions');
     button.disabled = true;
-    $('paymentRegionState').textContent = `正在读取 ${savedBaseUrl} 的四档可选地区…`;
+    $('paymentRegionState').textContent = `正在读取 ${savedBaseUrl} 的各套餐可选地区…`;
     let failures = 0;
     try {
         for (const plan of Object.keys(cardPlans)) {
             if (sequence !== paymentRegionLoadSequence) return;
             const hint = $(`regionHint_${plan}`); hint.textContent = '正在读取…'; hint.className = '';
             try {
-                const data = await diagnosticFetch(`/api/admin/orbitcard/payment-regions?plan=${plan}`);
+                const data = await diagnosticFetch(`/api/admin/orbitcard/payment-regions?plan=${encodeURIComponent(plan)}`);
                 if (sequence !== paymentRegionLoadSequence) return;
                 const result = data.regions?.[plan];
                 appendPlatformChecks([result?.trace], savedBaseUrl);
@@ -416,6 +487,9 @@ async function loadCdkPlans() {
     $('generateForm').querySelector('button').disabled = !plans.length;
     $('importForm').querySelector('button').disabled = !plans.length;
     const filters = Object.entries(cardPlans).map(([type, name]) => [type, cdkPlans[type] || name]);
+    for (const [type, name] of Object.entries(cdkPlans)) {
+        if (!Object.hasOwn(cardPlans, type)) filters.push([type, name]);
+    }
     $('cdkFilters').innerHTML = `<button type="button" data-cdk-plan="" aria-pressed="${cdkPlanFilter === ''}">全部</button>`
         + filters.map(([type, name]) => `<button type="button" data-cdk-plan="${escapeHtml(type)}" aria-pressed="${cdkPlanFilter === type}">${escapeHtml(name)}</button>`).join('');
     for (const button of $('cdkFilters').querySelectorAll('button')) button.classList.toggle('active', button.dataset.cdkPlan === cdkPlanFilter);
@@ -864,7 +938,7 @@ async function runAllApiDiagnostics() {
 }
 $('testAllApi').onclick = runAllApiDiagnostics;
 $('clearDiagnosticLog').onclick = () => { diagnosticLines.length = 0; $('diagnosticLog').textContent = '尚无调试记录。'; };
-$('refreshPaymentRegions').onclick = () => perform(loadPaymentRegions);
+$('refreshPaymentRegions').onclick = () => perform(async () => { await loadDynamicPlanCatalog(); await loadPaymentRegions(); });
 for (const plan of Object.keys(cardPlans)) $(`paymentRegion_${plan}`).addEventListener('change', () => {
     $('paymentRegionState').textContent = '地区选择已更改，请点击下方“保存配置”后生效。';
 });

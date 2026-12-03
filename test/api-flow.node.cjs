@@ -306,8 +306,17 @@ test('original order query returns the saved account and readable plan without e
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cdk })
     });
     for (const [providerPlan, planType, label] of [
-        ['gpt-plus', 'plus', 'ChatGPT Plus'], ['gpt-pro-5x', 'pro100', 'ChatGPT Pro 100'],
-        ['gpt-pro-20x', 'pro200', 'ChatGPT Pro 200'], ['gpt-pro-25x', 'pro500', 'ChatGPT Pro 500']
+        ['gpt-go', 'go', 'ChatGPT GO'],
+        ['gpt-plus', 'plus', 'ChatGPT Plus'],
+        ['chatgptplusplan-50pct-off', 'plus_50off', 'ChatGPT Plus 半价'],
+        ['gpt-pro-5x', 'pro100', 'ChatGPT Pro 100'],
+        ['gpt-pro-20x', 'pro200', 'ChatGPT Pro 200'],
+        ['gpt-pro-25x', 'pro500', 'ChatGPT Pro 500'],
+        ['gpt-credits-250', 'credits250', 'ChatGPT 点数 250'],
+        ['gpt-credits-500', 'credits500', 'ChatGPT 点数 500'],
+        ['gpt-credits-1000', 'credits1000', 'ChatGPT 点数 1000'],
+        ['gpt-credits-2500', 'credits2500', 'ChatGPT 点数 2500'],
+        ['gpt-credits-5000', 'gpt-credits-5000', 'gpt-credits-5000']
     ]) {
         task.orbitcard_plan_type = providerPlan;
         const response = await query('CDK-TEST'), body = await response.json();
@@ -326,6 +335,38 @@ test('original order query returns the saved account and readable plan without e
     const missingOrder = await query('MISSING-CDK');
     assert.equal(missingOrder.status, 404);
     assert.equal(Object.hasOwn(await missingOrder.json(), 'data'), false);
+});
+
+test('public plans endpoint exposes built-in and configured dynamic GPT plans without prices or provider credentials', async t => {
+    const { app } = load('src/server.js', { './db/mysql-store': {
+        ensureReady: async () => {},
+        getAdminPaths: async () => ({ loginPath: 'admin-login', panelPath: 'admin' }),
+        getMaxConcurrentActivations: async () => 2,
+        getGptApiConfig: async () => ({
+            base_url: 'https://orbitcard.cc',
+            api_key: 'super-secret-key',
+            orbitcard_plan_prices: { plus: '15.41', 'gpt-credits-5000': '180.00' },
+            orbitcard_dynamic_plans: [{ type: 'gpt-credits-5000', name: '点数 5000', label: 'ChatGPT 点数 5000', category: 'credits', badge: 'CREDITS' }]
+        })
+    }, './logging/runtime-log': { push() {}, initialize() {} } });
+    const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+    t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const plansRes = await fetch(base + '/api/public/plans');
+    assert.equal(plansRes.status, 200);
+    const plansBody = await plansRes.json();
+    assert.equal(plansBody.success, true);
+    assert.equal(plansBody.plans.length, 11);
+    assert.ok(plansBody.plans.some(p => p.type === 'go'));
+    assert.ok(plansBody.plans.some(p => p.type === 'plus_50off'));
+    assert.ok(plansBody.plans.some(p => p.type === 'credits2500'));
+    assert.deepEqual(plansBody.plans.at(-1), {
+        type: 'gpt-credits-5000', label: 'ChatGPT 点数 5000', short_label: '点数 5000', category: 'credits', badge: 'CREDITS'
+    });
+    assert.doesNotMatch(JSON.stringify(plansBody), /super-secret-key|15\.41|180\.00/);
+    const runtimeBody = await (await fetch(base + '/api/public/runtime')).json();
+    assert.equal(runtimeBody.success, true);
+    assert.equal(runtimeBody.plans.length, 11);
 });
 
 test('CDK status API distinguishes confirmed redemption from reservations and fails closed on lookup errors', async t => {
