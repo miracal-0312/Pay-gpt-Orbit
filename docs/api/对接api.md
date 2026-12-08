@@ -78,7 +78,7 @@
 
 单项响应为 `{success:true,result}`。`result` 包含 `operation`、`path`、`label`、`mode`、`status`、`message`、`elapsed_ms`，按结果附带 `http_status`、`platform_code`、安全 `summary` 或 `checks`。`status` 为 `passed`、`failed` 或 `skipped`；外层 `success:true` 只表示测试完成返回，不能代替分项结果判断，跳过也不能算通过。地区接口对四档套餐各查询一次，明细放在 `checks`。本地写模拟返回 `summary.validation=request_contract` 和 `summary.sent_to_platform=false`，仅检查示例请求字段、金额格式及幂等键等本地契约，不验证真实平台权限；无需使用真实卡或用户 Session。参数非法返回 HTTP 400，测试服务不可用返回 HTTP 503。
 
-`POST /api/admin/orders/:jobKey/refresh` 查询已有订单；`GET /api/admin/task-logs/:jobKey/audit` 下载日志。管理 HTTP 请求使用 `Authorization: Bearer <token>`，不接受 `?token=`；管理员令牌与供应商 HMAC 用途不同。`/api/admin/gpt-api/status` 仅返回套餐、余额及检查结果，不附带 `recent_orders`；订单页与原单查询保留。
+`POST /api/admin/orders/:jobKey/refresh` 查询已有订单；`GET /api/admin/task-logs/:jobKey/audit` 下载日志（需二级验证令牌 `x-admin-secondary-token`）。`POST /api/admin/logout` 在服务端吊销全部后台会话。管理 HTTP 请求使用 `Authorization: Bearer <token>`，不接受 `?token=`；管理员令牌与供应商 HMAC 用途不同。`/api/admin/gpt-api/status` 仅返回套餐、余额及检查结果，不附带 `recent_orders`；订单页与原单查询保留。
 
 管理员 `test` 与人工交付共用最多 3 次不同现有卡尝试。业务 `request_id` 不变，每次确认失败后才生成下一次 `client_order_no`；旧失败订单及用卡记录追加到 `retry_history`，返回 `attempt` 与 `attempts`，订单列表展示第 N / 3 次及历史用卡日志。第 2、3 次若尚在准备阶段，使用原请求恢复仍沿用当前尝试身份，不重置次数。启动自动迁移添加 `orbitcard_admin_orders.retry_history MEDIUMTEXT`。Session 只在内存保留最多 15 分钟、64 份，不写数据库、浏览器存储或日志；失效或重启后保留 `retry_waiting`，再次提交原 `request_id` 与同账号新 Session 继续剩余额度。资金未知、订阅未知、无卡或耗尽不会自动生成替代订单。
 

@@ -1,6 +1,9 @@
 'use strict';
 
 const crypto = require('crypto');
+const net = require('net');
+const { promisify } = require('util');
+const scryptAsync = promisify(crypto.scrypt);
 
 const BASE32_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -15,6 +18,11 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const TG_CODE_MAX_ATTEMPTS = 5;
 const TG_CODE_RESEND_MS = 60 * 1000;
 const TG_CODE_MAX_SENDS = 3;
+// An in-flight attempt counts against the budget until it records a result, so concurrent
+// requests cannot all pass the check before the first failure is written.
+const LOGIN_PENDING_TTL_MS = 30 * 1000;
+// Hard ceiling on a session: hourly refresh cannot extend a token beyond this since login.
+const ADMIN_SESSION_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 
 const loginAttempts = new Map();
 const tgLoginCodes = new Map();
@@ -73,6 +81,29 @@ function verifyPassword(password, storedHash) {
     return safeEqualString(actualHash, expectedHash);
 }
 
+// Non-blocking variant for request handlers, so password checks do not stall the event loop.
+async function verifyPasswordAsync(password, storedHash) {
+    const parts = String(storedHash || '').split('$');
+    if (parts.length !== 3 || parts[0] !== 'scrypt') {
+        return false;
+    }
+    const [, salt, expectedHash] = parts;
+    const actualHash = (await scryptAsync(String(password), salt, 64)).toString('hex');
+    return safeEqualString(actualHash, expectedHash);
+}
+
+// IPv6 clients usually control a whole /64, so credential budgets are shared across it.
+function rateLimitIp(ip) {
+    const text = String(ip || '').replace(/^::ffff:/i, '');
+    if (net.isIP(text) !== 6) return text;
+    const [head, tail = ''] = text.split('::');
+    const left = head ? head.split(':') : [];
+    const right = tail ? tail.split(':') : [];
+    if (right.length && net.isIP(right[right.length - 1]) === 4) right.splice(-1, 1, '0', '0');
+    const groups = text.includes('::') ? [...left, ...Array(8 - left.length - right.length).fill('0'), ...right] : left;
+    return `${groups.slice(0, 4).map(group => (parseInt(group, 16) || 0).toString(16)).join(':')}::/64`;
+}
+
 function issueSignedToken(payload, ttlMs, secret = resolveAdminTokenSecret()) {
     const now = Date.now();
     const body = {
@@ -114,13 +145,17 @@ function verifySignedToken(token, { expectedSub, secret = resolveAdminTokenSecre
     }
 }
 
-function issueAdminToken(passwordVersion, email = '') {
+function issueAdminToken(passwordVersion, email = '', authTime = Date.now()) {
+    const auth = Number(authTime) || Date.now();
+    const ttl = Math.min(ADMIN_TOKEN_TTL_MS, auth + ADMIN_SESSION_MAX_MS - Date.now());
+    if (ttl <= 0) return null;
     return issueSignedToken({
         sub: 'admin',
         permissions: ['admin'],
         pv: Math.max(1, Number(passwordVersion || 1)),
-        email: String(email || '').trim().toLowerCase()
-    }, ADMIN_TOKEN_TTL_MS);
+        email: String(email || '').trim().toLowerCase(),
+        auth
+    }, ttl);
 }
 
 function verifyAdminToken(token) {
@@ -128,6 +163,8 @@ function verifyAdminToken(token) {
     if (!payload || !Array.isArray(payload.permissions) || !payload.permissions.includes('admin')) {
         return null;
     }
+    // Tokens without a login time predate the session ceiling; treat their issue time as login time.
+    if (Date.now() >= (Number(payload.auth || payload.iat) || 0) + ADMIN_SESSION_MAX_MS) return null;
     return payload;
 }
 
@@ -189,7 +226,8 @@ function checkLoginRateLimit(ip) {
     const now = Date.now();
     pruneAuthCaches(now);
     if (!loginAttempts.has(key) && loginAttempts.size >= MAX_AUTH_ENTRIES) return { allowed: false, retryAfterSec: 60, reason: 'busy' };
-    const entry = loginAttempts.get(key) || { count: 0, firstAt: now, lockedUntil: 0 };
+    const entry = loginAttempts.get(key) || { count: 0, firstAt: now, lockedUntil: 0, pending: [] };
+    entry.pending = (entry.pending || []).filter(at => now - at < LOGIN_PENDING_TTL_MS);
     loginAttempts.set(key, entry);
     if (entry.lockedUntil && now < entry.lockedUntil) {
         const retryAfterSec = Math.ceil((entry.lockedUntil - now) / 1000);
@@ -205,14 +243,20 @@ function checkLoginRateLimit(ip) {
         loginAttempts.set(key, entry);
         return { allowed: false, retryAfterSec: Math.ceil(LOGIN_LOCK_MS / 1000), reason: 'locked' };
     }
-    return { allowed: true, entry, key };
+    if (entry.count + entry.pending.length >= LOGIN_MAX_ATTEMPTS) {
+        return { allowed: false, retryAfterSec: Math.ceil(LOGIN_PENDING_TTL_MS / 1000), reason: 'pending' };
+    }
+    const token = now;
+    entry.pending.push(token);
+    return { allowed: true, entry, key, token };
 }
 
 function recordLoginFailure(key, entry) {
     const now = Date.now();
     pruneAuthCaches(now);
     if (!loginAttempts.has(key) && loginAttempts.size >= MAX_AUTH_ENTRIES) return;
-    const next = loginAttempts.get(key) || entry || { count: 0, firstAt: now, lockedUntil: 0 };
+    const next = loginAttempts.get(key) || entry || { count: 0, firstAt: now, lockedUntil: 0, pending: [] };
+    if (Array.isArray(next.pending)) next.pending.shift();
     next.count += 1;
     if (next.count >= LOGIN_MAX_ATTEMPTS) {
         next.lockedUntil = now + LOGIN_LOCK_MS;
@@ -426,6 +470,9 @@ module.exports = {
     consumeLoginChallenge,
     issueSecondaryToken,
     getClientMeta,
+    rateLimitIp,
+    verifyPasswordAsync,
+    ADMIN_SESSION_MAX_MS,
     normalizeEmail,
     checkLoginRateLimit,
     recordLoginFailure,

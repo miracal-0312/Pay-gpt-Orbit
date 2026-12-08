@@ -28,7 +28,7 @@ function handle(action, errorStatus = 500) {
 }
 module.exports = function registerAdmin(app, { store, ensureStoreReady, getTotalActiveJobs, cardService, manualService, emailNotifications }) {
     let cachedAdminPaths = null;
-    const { ADMIN_REFRESH_AFTER_MS, verifyPassword, issueAdminToken, verifyAdminToken } = adminAuth;
+    const { ADMIN_REFRESH_AFTER_MS, issueAdminToken, verifyAdminToken } = adminAuth;
     const requireSecondaryAuth = adminAuth.createRequireSecondaryAuth(store, ensureStoreReady);
     const CDK_PREFIX = 'YZW-', CDK_RANDOM_LENGTH = 12, CDK_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 async function getCachedAdminPaths() {
@@ -103,7 +103,7 @@ function getBearerToken(req) {
 
 // Every route that checks a stored password or code shares one failure budget per scope and IP.
 function beginCredentialAttempt(req, res, scope) {
-    const rate = adminAuth.checkLoginRateLimit(`${adminAuth.getClientMeta(req).ip}:${scope}`);
+    const rate = adminAuth.checkLoginRateLimit(`${adminAuth.rateLimitIp(adminAuth.getClientMeta(req).ip)}:${scope}`);
     if (!rate.allowed) {
         res.status(429).json({ success: false, message: `验证尝试过多，请 ${rate.retryAfterSec} 秒后再试` });
         return null;
@@ -205,7 +205,7 @@ app.post('/api/admin/login', handle(async (req, res) => {
         return res.status(400).json({ success: false, message: '请输入管理员邮箱和密码' });
     }
 
-    const rate = adminAuth.checkLoginRateLimit(clientMeta.ip);
+    const rate = adminAuth.checkLoginRateLimit(adminAuth.rateLimitIp(clientMeta.ip));
     if (!rate.allowed) {
         return res.status(429).json({
             success: false,
@@ -217,7 +217,7 @@ app.post('/api/admin/login', handle(async (req, res) => {
     const authConfig = await store.getAdminAuthConfig();
     const telegramSettings = await store.getTelegramConfig();
     const emailOk = email === adminAuth.normalizeEmail(authConfig.email);
-    const passwordOk = verifyPassword(password, authConfig.passwordHash);
+    const passwordOk = await adminAuth.verifyPasswordAsync(password, authConfig.passwordHash);
 
     if (!emailOk || !passwordOk) {
         adminAuth.recordLoginFailure(rate.key, rate.entry);
@@ -237,6 +237,10 @@ app.post('/api/admin/login', handle(async (req, res) => {
     adminAuth.clearLoginAttempts(rate.key);
 
     const methods = adminAuth.resolveLogin2faMethods(authConfig, telegramSettings);
+    if (authConfig.secondFactorUnreadable && (!methods.length || authConfig.totpEnabled && !methods.includes('totp'))) {
+        await logAdminSecurityEvent('login_blocked', { ...clientMeta, email, detail: '二次验证密钥无法解密，已拒绝降级为纯密码登录' });
+        return res.status(503).json({ success: false, message: '二次验证配置无法读取（请检查 ADMIN_TOKEN_SECRET 是否被更换），已拒绝登录' });
+    }
     if (!methods.length) return res.json(await finishLogin(authConfig, clientMeta, 'password_only'));
 
     const challenge = adminAuth.issueLoginChallenge({
@@ -296,7 +300,7 @@ app.post('/api/admin/login/verify-2fa', handle(async (req, res) => {
         return res.status(400).json({ success: false, message: '请输入验证码' });
     }
 
-    const rate = adminAuth.checkLoginRateLimit(`${clientMeta.ip}:2fa`);
+    const rate = adminAuth.checkLoginRateLimit(`${adminAuth.rateLimitIp(clientMeta.ip)}:2fa`);
     if (!rate.allowed) {
         return res.status(429).json({
             success: false,
@@ -337,6 +341,43 @@ app.post('/api/admin/login/verify-2fa', handle(async (req, res) => {
     return res.json(await finishLogin(authConfig, clientMeta, method));
 }));
 app.use('/api/admin', authenticateAdmin);
+// Successful sensitive changes are written to the admin security log (and Telegram for the riskiest),
+// so CDK, payment and login-security changes leave a trail. Only route names and safe fields are recorded.
+const AUDITED_ADMIN_ACTIONS = [
+    ['POST', /^\/api\/admin\/cdks\/generate$/, 'cdk_generate', req => `生成 CDK ${Number(req.body?.count) || 1} 个，套餐 ${req.body?.plan_type || 'plus'}`],
+    ['POST', /^\/api\/admin\/cdks\/import$/, 'cdk_import', req => `导入 CDK ${Array.isArray(req.body?.cdks) ? req.body.cdks.length : 0} 个，套餐 ${req.body?.plan_type || 'plus'}`],
+    ['POST', /^\/api\/admin\/cdks\/export$/, 'cdk_export', req => `导出 CDK，筛选 ${String(req.originalUrl.split('?')[1] || '全部').slice(0, 200)}`, true],
+    ['POST', /^\/api\/admin\/cdks\/[^/]+\/status$/, 'cdk_status', req => `修改 CDK ${req.path.split('/')[4]} 状态为 ${req.body?.status ?? '—'}`],
+    ['DELETE', /^\/api\/admin\/cdks\/[^/]+$/, 'cdk_delete', req => `删除 CDK ${req.path.split('/')[4]}`],
+    ['POST', /^\/api\/admin\/orders\/[^/]+\/status$/, 'order_status', req => `修改订单 ${req.path.split('/')[4]} 结果为 ${req.body?.status ?? '—'}`],
+    ['POST', /^\/api\/admin\/gpt-api$/, 'orbitcard_config', () => '修改 Orbitcard 配置', true],
+    ['POST', /^\/api\/admin\/telegram$/, 'telegram_config', () => '修改 Telegram 通知配置', true],
+    ['POST', /^\/api\/admin\/gemini\/config$/, 'gemini_config', () => '修改 Gemini 上游与补款配置', true],
+    ['POST', /^\/api\/admin\/email-notifications$/, 'email_config', () => '修改邮件通知配置', true],
+    ['POST', /^\/api\/admin\/config$/, 'service_config', req => `修改接单配置（维护模式 ${req.body?.maintenance_mode ? '开' : '关'}，并发 ${req.body?.max_concurrent_activations ?? '未改'}）`],
+    ['POST', /^\/api\/admin\/security\/paths$/, 'admin_paths', req => `修改后台入口为 /${String(req.body?.loginPath || '').slice(0, 40)} 与 /${String(req.body?.panelPath || '').slice(0, 40)}`, true],
+    ['POST', /^\/api\/admin\/security\/2fa-mode$/, 'login_2fa_mode', req => `修改登录二次验证方式为 ${String(req.body?.mode || '').slice(0, 20)}`, true],
+    ['POST', /^\/api\/admin\/change-secondary-password$/, 'secondary_changed', () => '二级密码已修改', true],
+    ['POST', /^\/api\/admin\/gemini\/orders\/[^/]+\/(cancel|release-cdk)$/, 'gemini_order', req => `Gemini 订单 ${req.path.split('/')[5]} 执行 ${req.path.split('/')[6]}`],
+    ['POST', /^\/api\/admin\/orbitcard\/cards\/apply$/, 'card_apply', () => '申请 Orbitcard 新卡'],
+    ['POST', /^\/api\/admin\/orbitcard\/cards\/[^/]+\/availability$/, 'card_availability', req => `修改卡 ${req.path.split('/')[5]} 可用状态`],
+    ['POST', /^\/api\/admin\/manual\/orders$/, 'manual_order', () => '创建管理员代充订单']
+];
+app.use('/api/admin', (req, res, next) => {
+    const fullPath = `/api/admin${req.path}`.replace(/\/+$/, '');
+    const match = AUDITED_ADMIN_ACTIONS.find(([method, pattern]) => method === req.method && pattern.test(fullPath));
+    if (!match) return next();
+    const [, , event, describe, notify] = match;
+    let detail = '';
+    try { detail = String(describe({ ...req, path: fullPath, body: req.body, originalUrl: req.originalUrl })).slice(0, 500); } catch (_) { detail = fullPath; }
+    res.once('finish', () => {
+        if (res.statusCode >= 300) return;
+        const meta = { ...adminAuth.getClientMeta(req), email: req.admin?.email || '' };
+        logAdminSecurityEvent(event, { ...meta, detail });
+        if (notify) fireAdminSecurityNotification('admin_sensitive_change', { ...meta, message: detail });
+    });
+    return next();
+});
 require('./orbitcard-card-http')(app, { store, cardService, requireSecondaryAuth });
 require('./orbitcard-manual-http')(app, { service: manualService, requireSecondaryAuth });
 require('./orbitcard-diagnostics-http')(app, { store, requireSecondaryAuth, logs: runtimeLog });
@@ -363,8 +404,8 @@ app.get('/api/admin/session', handle(async (req, res) => {
     let refreshedToken = null;
     let payload = req.admin;
 
-    if (shouldRefresh) {
-        const refreshed = issueAdminToken(req.admin.pv, req.admin.email);
+    const refreshed = shouldRefresh ? issueAdminToken(req.admin.pv, req.admin.email, req.admin.auth || req.admin.iat) : null;
+    if (refreshed) {
         refreshedToken = refreshed.token;
         payload = refreshed.payload;
     }
@@ -372,13 +413,19 @@ app.get('/api/admin/session', handle(async (req, res) => {
     // Entry paths are only disclosed to an authenticated administrator.
     return res.json(await attachAdminPaths({
         success: true,
-        refreshed: shouldRefresh,
+        refreshed: Boolean(refreshed),
         token: refreshedToken,
         expiresAt: payload.exp,
         issuedAt: payload.iat,
         permissions: payload.permissions,
         email: payload.email || ''
     }));
+}));
+app.post('/api/admin/logout', handle(async (req, res) => {
+    await ensureStoreReady();
+    await store.revokeAdminSessions();
+    await logAdminSecurityEvent('logout', { ...adminAuth.getClientMeta(req), email: req.admin?.email || '', detail: '退出登录，所有后台会话已失效' });
+    res.json({ success: true, message: '已退出，所有后台会话已失效' });
 }));
 app.get('/api/admin/security/status', handle(async (req, res) => {
     await ensureStoreReady();
@@ -416,7 +463,7 @@ app.post('/api/admin/verify-secondary', handle(async (req, res) => {
 
     await ensureStoreReady();
     const authConfig = await store.getAdminAuthConfig();
-    if (!verifyPassword(password, authConfig.secondaryPasswordHash)) {
+    if (!await adminAuth.verifyPasswordAsync(password, authConfig.secondaryPasswordHash)) {
         failCredentialAttempt(rate);
         await logAdminSecurityEvent('secondary_failed', {
             ...clientMeta,
@@ -506,7 +553,7 @@ app.post('/api/admin/2fa/confirm', handle(async (req, res) => {
     if (!authConfig.totpSecret) {
         return res.status(400).json({ success: false, message: '请先发起 2FA 绑定' });
     }
-    if (!verifyPassword(currentPassword, authConfig.passwordHash)) {
+    if (!await adminAuth.verifyPasswordAsync(currentPassword, authConfig.passwordHash)) {
         failCredentialAttempt(rate);
         return res.status(400).json({ success: false, message: '登录密码错误' });
     }
@@ -526,7 +573,7 @@ app.post('/api/admin/2fa/disable', handle(async (req, res) => {
     if (!rate) return;
     await ensureStoreReady();
     const authConfig = await store.getAdminAuthConfig();
-    if (!verifyPassword(currentPassword, authConfig.passwordHash)) {
+    if (!await adminAuth.verifyPasswordAsync(currentPassword, authConfig.passwordHash)) {
         failCredentialAttempt(rate);
         return res.status(400).json({ success: false, message: '登录密码错误' });
     }
@@ -552,7 +599,7 @@ app.post('/api/admin/change-secondary-password', handle(async (req, res) => {
     if (!rate) return;
     await ensureStoreReady();
     const authConfig = await store.getAdminAuthConfig();
-    if (!verifyPassword(currentPassword, authConfig.secondaryPasswordHash)) {
+    if (!await adminAuth.verifyPasswordAsync(currentPassword, authConfig.secondaryPasswordHash)) {
         failCredentialAttempt(rate);
         return res.status(400).json({ success: false, message: '当前二级密码错误' });
     }
@@ -580,7 +627,7 @@ app.post('/api/admin/telegram', requireSecondaryAuth, handle(async (req, res) =>
     });
     res.json({ success: true, message: 'Telegram 通知配置已保存' });
 }, 400));
-app.get('/api/admin/task-logs/:jobKey/audit', async (req, res) => {
+app.get('/api/admin/task-logs/:jobKey/audit', requireSecondaryAuth, async (req, res) => {
     try {
         await runtimeLog.downloadTask(req.params.jobKey, res);
     } catch (error) {
@@ -661,7 +708,7 @@ app.get('/api/admin/gpt-api/status', handle(async (req, res) => {
         checks: connection.checks || []
     });
 }));
-app.post('/api/admin/config', handle(async (req, res) => {
+app.post('/api/admin/config', requireSecondaryAuth, handle(async (req, res) => {
     await ensureStoreReady();
     const nextConfig = { ...(req.body || {}) };
     nextConfig.maintenance_mode_drain = Boolean(nextConfig.maintenance_mode) && getTotalActiveJobs() > 0;
@@ -686,12 +733,12 @@ app.post('/api/admin/change-password', handle(async (req, res) => {
     await ensureStoreReady();
     const authConfig = await store.getAdminAuthConfig();
 
-    if (!verifyPassword(currentPassword, authConfig.passwordHash)) {
+    if (!await adminAuth.verifyPasswordAsync(currentPassword, authConfig.passwordHash)) {
         failCredentialAttempt(rate);
         return res.status(400).json({ success: false, message: '原密码错误' });
     }
 
-    if (verifyPassword(newPassword, authConfig.passwordHash)) {
+    if (await adminAuth.verifyPasswordAsync(newPassword, authConfig.passwordHash)) {
         return res.status(400).json({ success: false, message: '新密码不能与原密码相同' });
     }
     passCredentialAttempt(rate);
@@ -720,7 +767,7 @@ app.post('/api/admin/change-email', handle(async (req, res) => {
 
     await ensureStoreReady();
     const authConfig = await store.getAdminAuthConfig();
-    if (!verifyPassword(currentPassword, authConfig.passwordHash)) {
+    if (!await adminAuth.verifyPasswordAsync(currentPassword, authConfig.passwordHash)) {
         failCredentialAttempt(rate);
         return res.status(400).json({ success: false, message: '当前登录密码错误' });
     }

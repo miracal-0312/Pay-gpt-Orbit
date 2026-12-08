@@ -119,11 +119,26 @@ app.use((req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    // HSTS only when the request arrived over HTTPS (directly or via a trusted proxy).
+    if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
     next();
 });
 // Only named proxy addresses/subnets may supply the client IP; never trust arbitrary forwarded headers.
 if (process.env.TRUST_PROXY?.trim()) app.set('trust proxy', process.env.TRUST_PROXY.split(',').map(value => value.trim()).filter(Boolean));
+// Behind Nginx without TRUST_PROXY every visitor shares the proxy address: one stranger's failed logins
+// lock the administrator out and IP-bound admin tokens stop meaning anything. Warn loudly once.
+let proxyWarningShown = false;
+app.use((req, res, next) => {
+    if (!proxyWarningShown && req.headers['x-forwarded-for'] && !process.env.TRUST_PROXY?.trim()) {
+        proxyWarningShown = true;
+        const text = `检测到反向代理请求头，但未配置 TRUST_PROXY：所有访客将共用代理地址 ${String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '')}，`
+            + '登录锁定与限流会互相影响。请把 TRUST_PROXY 设为该代理地址（Docker 端口映射时通常是网关地址，而不是 loopback）。';
+        console.warn(text);
+        log('', text, 'trust_proxy_warning');
+    }
+    next();
+});
 app.use(createRequestGuard());
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '256kb' }));
 // Serve Kawaii Cat Gemini frontend on gemini.yzwai.cc (or /gemini, /redeem) BEFORE Pay-gpt-Orbit's default public/index.html.

@@ -51,7 +51,21 @@ function isPrivateOrLocalHost(hostname) {
     return false;
 }
 
-function normalizeUpstreamUrl(raw, { allowLocal = false } = {}) {
+// The upstream receives the Gemini API key plus customer cookies and card data, so admins may only
+// point it at known hosts. Extra hosts are configured server-side in GEMINI_ALLOWED_HOSTS.
+function allowedUpstreamHosts(env = process.env) {
+    const hosts = [new URL(DEFAULT_UPSTREAM_URL).hostname];
+    try { if (env.GEMINI_UPSTREAM_URL) hosts.push(new URL(env.GEMINI_UPSTREAM_URL).hostname); } catch (_) {}
+    for (const item of String(env.GEMINI_ALLOWED_HOSTS || '').split(',')) if (item.trim()) hosts.push(item.trim());
+    return hosts.map(host => host.toLowerCase().replace(/^\.+|\.+$/g, '')).filter(Boolean);
+}
+
+function isAllowedUpstreamHost(hostname, env = process.env) {
+    const host = String(hostname || '').toLowerCase().replace(/\.+$/, '');
+    return allowedUpstreamHosts(env).some(allowed => host === allowed || host.endsWith(`.${allowed}`));
+}
+
+function normalizeUpstreamUrl(raw, { allowLocal = false, enforceAllowlist = false, env = process.env } = {}) {
     const text = String(raw || DEFAULT_UPSTREAM_URL).trim().replace(/\/+$/, '');
     let parsed;
     try { parsed = new URL(text); } catch (_) { throw new Error('Gemini 上游地址格式无效'); }
@@ -63,6 +77,9 @@ function normalizeUpstreamUrl(raw, { allowLocal = false } = {}) {
     }
     if (!allowLocal && isPrivateOrLocalHost(parsed.hostname)) {
         throw new Error('Gemini 上游地址不允许指向本机或内网地址');
+    }
+    if (enforceAllowlist && !allowLocal && !isAllowedUpstreamHost(parsed.hostname, env)) {
+        throw new Error('Gemini 上游地址必须位于允许的域名白名单内（自定义域名请在服务端配置 GEMINI_ALLOWED_HOSTS）');
     }
     return `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '')}`;
 }
@@ -198,7 +215,7 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
         const values = {};
         if (Object.hasOwn(input, 'enabled')) values.gemini_enabled = input.enabled ? '1' : '0';
         if (Object.hasOwn(input, 'upstream_url')) {
-            values.gemini_upstream_url = normalizeUpstreamUrl(input.upstream_url);
+            values.gemini_upstream_url = normalizeUpstreamUrl(input.upstream_url, { enforceAllowlist: true, env });
         }
         if (Object.hasOwn(input, 'clear_upstream_api_key') && input.clear_upstream_api_key) {
             values.gemini_upstream_api_key_enc = '';

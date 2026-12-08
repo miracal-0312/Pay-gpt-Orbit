@@ -37,7 +37,7 @@ ORBITCARD_API_KEY='replace_with_platform_issued_api_key'
 ORBITCARD_API_SECRET='replace_with_matching_platform_secret'
 ```
 
-不要使用这些占位值。登录密码和二级密码首次初始化时至少 8 位；已有账号由数据库管理，改 `.env` 不会重置已有账号。CDK 管理需要有效的管理员登录和二级验证。
+不要使用这些占位值。登录密码和二级密码首次初始化时至少 8 位；已有账号由数据库管理，改 `.env` 不会重置已有账号。CDK 管理、Gemini 订单列表、任务日志下载与接单配置需要有效的管理员登录和二级验证。后台登录令牌每小时自动续期，但自登录起最长 7 天必须重新登录；点「退出」会在服务端吊销所有后台会话。CDK、支付配置、入口路径、2FA 方式等敏感修改会写入「登录日志」，其中配置类修改还会推送 Telegram。更换 `ADMIN_TOKEN_SECRET` 会使已加密的 TOTP、Telegram 等密钥无法解密；此时后台会拒绝登录而不是降级为纯密码，需要恢复原密钥。强烈建议启用 Google Authenticator。
 
 生成随机管理员签名密钥：
 

@@ -567,10 +567,14 @@ function downloadBlob(blob, filename) {
 }
 async function downloadAudit(job, prefix = 'task') {
     const response = await fetch(`/api/admin/task-logs/${encodeURIComponent(job)}/audit`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}` }
+        headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}`, 'x-admin-secondary-token': localStorage.getItem(SECONDARY_KEY) || '' }
     });
     if (response.status === 401) { logout(); return; }
-    if (!response.ok) throw new Error((await response.json()).message || '日志下载失败');
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        if (data.secondaryRequired) { localStorage.removeItem(SECONDARY_KEY); $('unlockState').textContent = '请重新验证二级密码'; }
+        throw new Error(data.message || '日志下载失败');
+    }
     downloadBlob(await response.blob(), `${prefix}-${job}.jsonl`);
 }
 async function exportCdks() {
@@ -714,7 +718,12 @@ window.addEventListener('hashchange', () => selectView(location.hash.slice(1) ||
 $('tabs').addEventListener('click', event => {
     const button = event.target.closest('[data-tab]'); if (button) selectView(button.dataset.tab);
 });
-$('logout').onclick = logout; $('reload').onclick = () => { autoRefreshStarted = Date.now(); autoRefreshFailures = 0; return perform(loadSelected); };
+$('logout').onclick = () => {
+    // Revoke the session on the server too; the local token is cleared even if this request fails.
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (!token) return logout();
+    fetch('/api/admin/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {}).finally(logout);
+}; $('reload').onclick = () => { autoRefreshStarted = Date.now(); autoRefreshFailures = 0; return perform(loadSelected); };
 function form(id, handler) {
     let submitting = false;
     $(id).addEventListener('submit', async event => {

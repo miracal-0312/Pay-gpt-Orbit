@@ -152,7 +152,7 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
         });
     }, 400));
 
-    app.get('/api/admin/gemini/orders', ...adminAuthMw, handle(async (req, res) => {
+    app.get('/api/admin/gemini/orders', ...adminAuthMw, ...secondaryMw, handle(async (req, res) => {
         await ensureStoreReady();
         const orders = await store.listGeminiOrders({
             status: req.query.status || '',

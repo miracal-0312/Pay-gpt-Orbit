@@ -311,8 +311,10 @@ async function getAdminAuthConfig() {
     const map = await getConfigValues([
         'admin_password_hash', 'admin_password_version', 'admin_email',
         'admin_secondary_password_hash', 'admin_secondary_password_version',
-        'admin_totp_secret', 'admin_totp_enabled', 'telegram_on_admin_login', 'admin_2fa_login_mode'
+        'admin_totp_secret', 'admin_totp_enabled', 'telegram_on_admin_login', 'admin_2fa_login_mode', 'telegram_bot_token'
     ]);
+    const totpSecret = decryptConfigSecret(map.admin_totp_secret || '');
+    const totpEnabled = String(map.admin_totp_enabled || '0') === '1';
 
     return {
         email: String(map.admin_email || DEFAULT_ADMIN_EMAIL).trim().toLowerCase(),
@@ -320,8 +322,12 @@ async function getAdminAuthConfig() {
         passwordVersion: Math.max(1, Number(map.admin_password_version || 1)),
         secondaryPasswordHash: String(map.admin_secondary_password_hash || ''),
         secondaryPasswordVersion: Math.max(1, Number(map.admin_secondary_password_version || 1)),
-        totpSecret: decryptConfigSecret(map.admin_totp_secret || ''),
-        totpEnabled: String(map.admin_totp_enabled || '0') === '1',
+        totpSecret,
+        totpEnabled,
+        // A stored 2FA secret that no longer decrypts (e.g. ADMIN_TOKEN_SECRET was rotated) must not
+        // silently downgrade login to password only.
+        secondFactorUnreadable: (totpEnabled && !totpSecret)
+            || Boolean(String(map.telegram_bot_token || '').trim() && !decryptConfigSecret(map.telegram_bot_token)),
         notifyAdminLogin: String(map.telegram_on_admin_login || '1') !== '0',
         login2faMode: ['either', 'totp', 'telegram'].includes(String(map.admin_2fa_login_mode || '').trim().toLowerCase())
             ? String(map.admin_2fa_login_mode || 'either').trim().toLowerCase()
@@ -416,6 +422,14 @@ async function listAdminLoginLogs(limit = 100, offset = 0) {
     };
 }
 
+// Ends every admin session without changing credentials (server-side logout for the single admin).
+async function revokeAdminSessions() {
+    const authConfig = await getAdminAuthConfig();
+    const nextVersion = Math.max(1, Number(authConfig.passwordVersion || 1)) + 1;
+    await saveConfigValues({ admin_password_version: String(nextVersion) });
+    return { passwordVersion: nextVersion };
+}
+
 async function updateAdminPassword(password) {
     const nextHash = createPasswordHash(password);
     const authConfig = await getAdminAuthConfig();
@@ -428,4 +442,4 @@ async function updateAdminPassword(password) {
         passwordVersion: nextVersion
     };
 }
-module.exports = { getPool, openLockConnection, runSchemaScript, createPasswordHash, encryptConfigSecret, decryptConfigSecret, runQuery, runExecute, withTransaction, ensureGptApiConfigDefaults, getGptApiConfig, saveGptApiConfig, saveOrbitcardDynamicPlans, ensureColumn, getAppConfigValue, getConfigValues, saveConfigValues, getTelegramConfig, saveTelegramConfig, getMaintenanceModeState, getAdminAuthConfig, saveAdmin2faLoginMode, getAdminPaths, saveAdminPaths, updateAdminEmail, updateAdminSecondaryPassword, saveAdminTotpConfig, insertAdminLoginLog, listAdminLoginLogs, updateAdminPassword, close: async () => { if (pool) await pool.end(); }, connectionInfo: { host: DB_HOST, port: DB_PORT, database: DB_NAME, user: DB_USER } };
+module.exports = { getPool, openLockConnection, runSchemaScript, createPasswordHash, encryptConfigSecret, decryptConfigSecret, runQuery, runExecute, withTransaction, ensureGptApiConfigDefaults, getGptApiConfig, saveGptApiConfig, saveOrbitcardDynamicPlans, ensureColumn, getAppConfigValue, getConfigValues, saveConfigValues, getTelegramConfig, saveTelegramConfig, getMaintenanceModeState, getAdminAuthConfig, saveAdmin2faLoginMode, getAdminPaths, saveAdminPaths, updateAdminEmail, updateAdminSecondaryPassword, saveAdminTotpConfig, insertAdminLoginLog, listAdminLoginLogs, updateAdminPassword, revokeAdminSessions, close: async () => { if (pool) await pool.end(); }, connectionInfo: { host: DB_HOST, port: DB_PORT, database: DB_NAME, user: DB_USER } };

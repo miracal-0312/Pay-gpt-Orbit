@@ -8,10 +8,13 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
     async function resolveCfg(override = {}) {
         const saved = await getConfig({ includeSecrets: true });
         const rawUrl = override.upstream_url || saved.upstream_url;
-        const baseUrl = normalizeUpstreamUrl(rawUrl, { allowLocal });
-        const apiKey = typeof override.upstream_api_key === 'string' && override.upstream_api_key.trim()
-            ? override.upstream_api_key.trim()
-            : saved.upstream_api_key;
+        const baseUrl = normalizeUpstreamUrl(rawUrl, { allowLocal, enforceAllowlist: Boolean(override.upstream_url) });
+        const overrideKey = typeof override.upstream_api_key === 'string' ? override.upstream_api_key.trim() : '';
+        // The saved key is only ever sent to the saved upstream; testing another address needs its own key.
+        if (!overrideKey && override.upstream_url && baseUrl !== normalizeUpstreamUrl(saved.upstream_url, { allowLocal })) {
+            throw new Error('测试新的上游地址时请同时填写该地址的 API Key；已保存的 Key 只会发送到已保存的地址');
+        }
+        const apiKey = overrideKey || saved.upstream_api_key;
         return { baseUrl, apiKey };
     }
 

@@ -11,7 +11,8 @@ const EVENT_LABELS = {
     admin_login_success: '🔐 后台登录成功',
     admin_login_failed: '⛔ 后台登录失败',
     admin_2fa_failed: '⛔ 后台二次验证失败',
-    admin_secondary_success: '🔒 敏感模块已解锁'
+    admin_secondary_success: '🔒 敏感模块已解锁',
+    admin_sensitive_change: '🛠 后台敏感操作'
 };
 
 function escapeHtml(text) {
@@ -72,7 +73,7 @@ function shouldNotifyEvent(settings, event) {
     if (!settings?.bot_token) {
         return false;
     }
-    if (['admin_login_success', 'admin_login_failed', 'admin_2fa_failed', 'admin_secondary_success'].includes(event)) {
+    if (['admin_login_success', 'admin_login_failed', 'admin_2fa_failed', 'admin_secondary_success', 'admin_sensitive_change'].includes(event)) {
         return Boolean(settings.on_admin_login ?? settings.notify_admin);
     }
     if (event === 'success') {

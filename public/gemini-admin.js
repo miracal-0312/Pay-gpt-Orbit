@@ -142,11 +142,15 @@
     }
 
     async function loadGeminiAdmin() {
-        const [cfgRes, ordersRes] = await Promise.all([
-            request('/api/admin/gemini/config'),
-            request('/api/admin/gemini/orders')
-        ]);
+        const cfgRes = await request('/api/admin/gemini/config');
         renderGeminiConfig(cfgRes.config || {});
+        // The order list shows full CDKs and customer emails, so it needs the secondary password.
+        if (typeof SECONDARY_KEY === 'string' && !localStorage.getItem(SECONDARY_KEY)) {
+            renderGeminiOrders([], []);
+            byId('geminiOrderRows').innerHTML = '<tr><td colspan="5">订单含完整卡密与客户邮箱，请先在「安全」中验证二级密码后查看</td></tr>';
+            return;
+        }
+        const ordersRes = await request('/api/admin/gemini/orders');
         renderGeminiOrders(ordersRes.orders || [], ordersRes.fundings || []);
     }
 
