@@ -231,7 +231,7 @@ test('historical tasks retain reservations and migrations do not drop legacy dat
     assert.ok(executed.some(([sql]) => sql.includes("status = 'manual'")));
     assert.ok(executed.filter(([sql]) => sql.startsWith('UPDATE task_logs')).every(([sql]) => sql.includes('AND manual_local_released_at IS NULL')));
     assert.ok(executed.every(([sql]) => !/DROP|TRUNCATE|used_at = NULL/.test(sql)));
-    assert.ok(columns.every(([table]) => ['app_config','cdk_codes','task_logs','orbitcard_admin_orders','orbitcard_managed_cards','orbitcard_card_uses','orbitcard_card_issues','orbitcard_card_fundings','order_manual_actions'].includes(table)));
+    assert.ok(columns.every(([table]) => ['app_config','cdk_codes','task_logs','orbitcard_admin_orders','orbitcard_managed_cards','orbitcard_card_uses','orbitcard_card_issues','orbitcard_card_fundings','order_manual_actions','gemini_orders'].includes(table)));
     assert.ok(columns.some(([table, column]) => table === 'orbitcard_card_fundings' && column === 'local_released_at'));
     assert.ok(columns.some(([table, column]) => table === 'order_manual_actions' && column === 'release_local_hold'));
 });

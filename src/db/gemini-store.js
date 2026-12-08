@@ -5,6 +5,9 @@ function safeJsonParse(raw, fallback) {
     try { return JSON.parse(raw); } catch (_) { return fallback; }
 }
 
+// Automatic CDK refunds allowed per CDK before a failure locks the code for support.
+const MAX_AUTO_CDK_REFUNDS = 2;
+
 function mapGeminiOrder(row) {
     if (!row) return null;
     const triedCardIds = safeJsonParse(row.tried_card_ids, []);
@@ -44,6 +47,7 @@ function mapGeminiOrder(row) {
         upstreamSnapshot,
         logs: Array.isArray(logs) ? logs : [],
         durationMs: row.duration_ms != null ? Number(row.duration_ms) : null,
+        cdkRefunded: Number(row.cdk_refunded || 0) === 1,
         createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
         updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
         finishedAt: row.finished_at instanceof Date ? row.finished_at.toISOString() : (row.finished_at || null)
@@ -342,7 +346,7 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
     }
 
     // Atomically settle a failed or cancelled Gemini order and release/disable its reserved card.
-    async function settleGeminiOrderFailure({ orderNo, status = 'FAILED', stage = 'FAILED', stageLabel = '开通失败', upstreamStatus = null, upstreamSnapshot = null, errorCode = 'ORDER_FAILED', errorMessage = '开通失败', durationMs = null, disableCard = false, disableCode = 'gemini_card_failed', disableReason = '', releaseCdk = true, logMessage = '' }) {
+    async function settleGeminiOrderFailure({ orderNo, status = 'FAILED', stage = 'FAILED', stageLabel = '开通失败', upstreamStatus = null, upstreamSnapshot = null, errorCode = 'ORDER_FAILED', errorMessage = '开通失败', durationMs = null, disableCard = false, disableCode = 'gemini_card_failed', disableReason = '', releaseCdk = true, manual = false, logMessage = '' }) {
         return withTransaction(async connection => {
             const opts = { connection };
             const rows = await runQuery('SELECT * FROM gemini_orders WHERE order_no = ? FOR UPDATE', [String(orderNo)], opts);
@@ -353,6 +357,23 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
             const nextLogs = [...current.logs];
             if (logMessage) nextLogs.push({ at: new Date().toISOString(), level: 'error', message: logMessage });
 
+            // Automatic CDK refunds are capped per CDK: otherwise one code can be resubmitted
+            // forever with a failing account, each attempt using upstream credits and top-ups.
+            // An administrator's cancel is a human decision and is not counted.
+            let refund = Boolean(releaseCdk);
+            let countRefund = false;
+            if (refund && !manual && ['PENDING', 'RUNNING'].includes(current.status)) {
+                await runQuery('SELECT cdk_code FROM cdk_codes WHERE cdk_code = ? FOR UPDATE', [current.cdkCode], opts);
+                const [used] = await runQuery(`SELECT COUNT(*) AS total FROM gemini_orders
+                    WHERE cdk_code = ? AND cdk_refunded = 1 AND order_no <> ?`, [current.cdkCode, current.orderNo], opts);
+                if (Number(used?.total || 0) >= MAX_AUTO_CDK_REFUNDS) {
+                    refund = false;
+                    errorMessage = `${errorMessage || '开通失败'}；该 CDK 已连续失败多次，已暂停自动退回，请联系客服处理`;
+                    nextLogs.push({ at: new Date().toISOString(), level: 'warn',
+                        message: `该 CDK 已自动退回 ${MAX_AUTO_CDK_REFUNDS} 次，本次失败不再自动退回，CDK 已锁定等待人工处理` });
+                } else countRefund = true;
+            }
+
             await runExecute(`UPDATE gemini_orders
                 SET status = ?, stage = ?, stage_label = ?,
                     upstream_status = COALESCE(?, upstream_status),
@@ -361,6 +382,7 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
                     error_code = ?, error_message = ?,
                     duration_ms = COALESCE(?, duration_ms),
                     finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP),
+                    cdk_refunded = ?,
                     logs = ?
                 WHERE order_no = ?`, [
                 status,
@@ -371,11 +393,12 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
                 String(errorCode || 'ORDER_FAILED').slice(0, 64),
                 String(errorMessage || '开通失败').slice(0, 500),
                 durationMs,
+                countRefund ? 1 : (current.cdkRefunded ? 1 : 0),
                 JSON.stringify(nextLogs.slice(-80)),
                 current.orderNo
             ], opts);
 
-            if (!releaseCdk) {
+            if (!refund) {
                 await runExecute('UPDATE cdk_codes SET used_at = COALESCE(used_at, CURRENT_TIMESTAMP) WHERE cdk_code = ?', [current.cdkCode], opts);
             }
 
@@ -479,3 +502,4 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
         releaseGeminiOrderCdk
     };
 };
+module.exports.MAX_AUTO_CDK_REFUNDS = MAX_AUTO_CDK_REFUNDS;

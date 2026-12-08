@@ -222,10 +222,21 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         });
     }
 
+    // Each authorization slot is created on the upstream and kept in memory for up to
+    // 15 minutes. Cap new slots per CDK and in total so one code cannot spam the upstream.
+    const slotCreations = new Map(); // normalized CDK -> creation timestamps within the window
+    const SLOT_WINDOW_MS = 15 * 60 * 1000;
+    const MAX_SLOTS_PER_CDK = 3;
+    const MAX_LIVE_SLOTS = 500;
+
     function cleanupEphemeral() {
         const now = Date.now();
         for (const [id, slot] of slots) {
             if (slot.expiresAtMs <= now) slots.delete(id);
+        }
+        for (const [cdk, times] of slotCreations) {
+            const recent = times.filter(at => now - at < SLOT_WINDOW_MS);
+            if (recent.length) slotCreations.set(cdk, recent); else slotCreations.delete(cdk);
         }
         for (const [orderNo, item] of retryCookies) {
             if (item.expiresAt <= now) retryCookies.delete(orderNo);
@@ -297,7 +308,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             } : null,
             errorCode: order.errorCode,
             errorMessage: order.errorMessage,
-            cdkRefunded: Boolean(order.status === 'FAILED' && autoRefund),
+            cdkRefunded: Boolean(order.status === 'FAILED' && order.cdkRefunded),
             events: logs.map(l => ({ at: l.at, stage: l.level || 'info', detail: l.message || '' })),
             logs,
             durationMs: computeDurationMs(order),
@@ -382,7 +393,9 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             return {
                 ok: false,
                 error: 'CDK_USED',
-                message: '该 CDK 已被核销使用',
+                // A failed latest order with a used CDK means support locked it (auto-refund cap or refund off).
+                message: !row.manual_redeemed_at && ['FAILED', 'CANCELLED'].includes(latestOrder?.status)
+                    ? '该 CDK 兑换失败后已锁定，请联系客服处理' : '该 CDK 已被核销使用',
                 existingOrder: latestOrder ? publicOrderView(latestOrder, { autoRefund: Boolean(cfg.auto_refund_cdk_on_fail) }) : null
             };
         }
@@ -412,6 +425,17 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         if (check.existingOrder) {
             return { ok: false, error: 'ORDER_EXISTS', message: '该 CDK 已有进行中或已完成的订单', existingOrder: check.existingOrder };
         }
+        const cdkKey = String(check.cdk.code).toUpperCase();
+        const recent = slotCreations.get(cdkKey) || [];
+        if (recent.length >= MAX_SLOTS_PER_CDK) {
+            const waitMinutes = Math.max(1, Math.ceil((SLOT_WINDOW_MS - (Date.now() - recent[0])) / 60000));
+            return { ok: false, error: 'SLOT_RATE_LIMITED', message: `该 CDK 申请授权会话过于频繁，请 ${waitMinutes} 分钟后再试` };
+        }
+        if (slots.size >= MAX_LIVE_SLOTS) {
+            return { ok: false, error: 'SLOT_CAPACITY', message: '当前授权请求较多，请稍后再试' };
+        }
+        // Count the attempt before calling the upstream, so failed calls are limited too.
+        slotCreations.set(cdkKey, [...recent, Date.now()]);
         const created = await upstream.createSessionSlot();
         if (!created.ok) {
             return { ok: false, error: created.error || 'SLOT_CREATE_FAILED', message: created.detail || '申请专属会话位失败，请稍后重试' };
@@ -434,6 +458,8 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             expiresAt: created.expiresAt || new Date(expiresAtMs).toISOString(),
             expiresAtMs
         };
+        // Only the newest slot of a CDK stays usable.
+        for (const [id, other] of slots) if (String(other.cdkCode).toUpperCase() === cdkKey) slots.delete(id);
         slots.set(slotId, slot);
         return {
             ok: true,
@@ -1138,6 +1164,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             errorMessage: '管理员已取消订单',
             disableCard: false,
             releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
+            manual: true,
             logMessage: '管理员手动取消订单并释放卡片占用'
         });
         return { ok: true, order: publicOrderView(settled) };

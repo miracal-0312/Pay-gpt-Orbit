@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { parseSession } = require('./session-input');
 const config = require('../config/orbitcard-config');
 const { cdkLockKey } = require('./payment-execution-lock');
-const { PaymentQueueFullError, queueFeedback } = require('./payment-waiting-queue');
+const { PaymentQueueFullError, PaymentQueueCooldownError, queueFeedback } = require('./payment-waiting-queue');
 const { retryableTask } = require('./payment-retry-policy');
 const { projectBusinessOrder } = require('./order-business-status');
 const { isGeminiPlanType } = require('../config/plan-registry');
@@ -62,7 +62,7 @@ module.exports = function createActivationHandler({ store, ensureStoreReady, act
             if (waitingQueue?.isFull()) throw new PaymentQueueFullError();
             if (activeJobs.size >= max && !waitingQueue) return res.status(429).json({ success: false, message: '当前任务已满，请稍后再试' });
             slot = `accept-${crypto.randomUUID()}`;
-            if (activeJobs.size >= max) waitingTicket = await waitingQueue.acquire(slot);
+            if (activeJobs.size >= max) waitingTicket = await waitingQueue.acquire(slot, { owner: cdk });
             activeJobs.add(slot); // No await between capacity check and reservation.
             task = resumingRetry ? await store.claimOrbitcardRetry(existing.job_key, { email: session.user.email, baseUrl: cfg.base_url, apiKeyHash })
                 : await store.createOrbitcardTask({ cdk, planType: code.plan_type || 'plus', email: session.user.email, baseUrl: cfg.base_url, apiKeyHash });
@@ -71,6 +71,7 @@ module.exports = function createActivationHandler({ store, ensureStoreReady, act
             slot = task.jobKey;
             activeJobs.add(slot);
             waitingTicket?.rename(task.jobKey);
+            task.waitOwner = cdk;
             task.apiConfig = { ...cfg, auditJobKey: task.jobKey, executionGuard,
                 paymentGuard: { assertAllowed: () => store.assertPaymentAllowed(task.jobKey) } };
             log(task.jobKey, '已取得 CDK 跨进程执行权，恢复任务将跳过本次处理中订单', 'execution_lock_acquired');
@@ -111,8 +112,8 @@ module.exports = function createActivationHandler({ store, ensureStoreReady, act
                     orbitcardState: 'rejected', expectedState: task.orbitcardState || 'prepared',
                     expectedClientOrderNo: task.orbitcardClientOrderNo, message: '任务尚未提交，CDK 已释放' }); } catch (_) { /* startup recovery will reconcile the durable preparation record */ }
             }
-            if (error instanceof PaymentQueueFullError) {
-                res.set?.('Retry-After', '600');
+            if (error instanceof PaymentQueueFullError || error instanceof PaymentQueueCooldownError) {
+                res.set?.('Retry-After', String(error.retryAfterSeconds || 600));
                 return res.status(429).json({ success: false, message: error.message, ...queueFeedback(error) });
             }
             return res.status(503).json({ success: false, message: '充值服务暂不可用，请联系管理员检查配置或查询原订单' });

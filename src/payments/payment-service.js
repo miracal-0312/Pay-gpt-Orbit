@@ -38,7 +38,7 @@ module.exports = function createPaymentService({ store, cardService, worker, act
             const allocate = () => cardService.allocate(task.apiConfig, jobKey, planType, {
                 excludedCardIds: [task.orbitcardRetryFirstCardId, task.orbitcardRetrySecondCardId].filter(Boolean).map(Number)
             });
-            try { return await ready(await (waitingQueue ? waitingQueue.allocate({ key: jobKey, session, cfg: task.apiConfig, allocate,
+            try { return await ready(await (waitingQueue ? waitingQueue.allocate({ key: jobKey, owner: task.waitOwner, session, cfg: task.apiConfig, allocate,
                 onWait: message => setProgress('running', 10, message, { orbitcardState: preparationState,
                     expectedState: preparationState, expectedClientOrderNo: task.orbitcardClientOrderNo }) }) : allocate())); }
             catch (error) { if (!(error instanceof FundingAwaitingError)) throw error; pending = error; }
