@@ -8,7 +8,7 @@ const BASE = 'https://orbitcard.test';
 module.exports = function fixture({ enqueueRedemption, now: externalNow } = {}) {
     let clock = Date.now();
     const now = externalNow || (() => clock);
-    const db = { successfulOrders: [], cards: [], authorizations: [], uses: [], issues: [], fundings:[], tasks: [], cdks: [], failRelease: false };
+    const db = { successfulOrders: [], cards: [], authorizations: [], uses: [], issues: [], fundings:[], geminiFundings: [], tasks: [], cdks: [], failRelease: false };
     let tail = Promise.resolve(), allocationTail = Promise.resolve(), sequence = 0;
     async function withTransaction(fn) {
         const pending = tail.then(async () => {
@@ -22,6 +22,8 @@ module.exports = function fixture({ enqueueRedemption, now: externalNow } = {}) 
     async function runQuery(sql, p = []) {
         const q = clean(sql);
         const usageResult = orderUsageDb.query(q,p); if (usageResult !== undefined) return usageResult;
+        if (q.includes('FROM gemini_card_fundings')) return structuredClone(db.geminiFundings.filter(f => f.scope === p[0]
+            && Number(f.card_id) === Number(p[1]) && ['prepared','pending','unknown'].includes(f.state)).slice(0, 1));
         if(q.includes('FROM orbitcard_card_fundings')) return structuredClone(db.fundings.filter(f =>
             (q.includes('WHERE job_key=')?f.job_key===p[0]:f.scope===p[0] && (!q.includes('job_key=?') || f.job_key===p[1]))
                 && (!q.includes('state IN') || ['prepared','submitting','pending','unknown'].includes(f.state))));

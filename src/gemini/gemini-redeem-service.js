@@ -167,11 +167,60 @@ function computeDurationMs(order) {
     return Math.max(0, Math.round(endMs - startMs));
 }
 
-function createGeminiRedeemService({ store, upstream, cardBridge, notify = async () => {}, audit = () => {} }) {
+function createGeminiRedeemService({ store, upstream, cardBridge, fundingService = null, getOrbitConfig = null,
+    notify = async () => {}, audit = () => {} }) {
     const slots = new Map();
     const retryCookies = new Map(); // orderNo -> { email, cookies, userAgent, expiresAt } (in-memory only!)
     const activePollers = new Map();
     const syncingOrders = new Set();
+    // Orders whose card preparation or upstream submission is running in this process.
+    // Cancel / release-CDK / recovery must not touch them until the request returns.
+    const inFlight = new Set();
+    const isBusy = orderNo => inFlight.has(String(orderNo)) || syncingOrders.has(String(orderNo));
+    const STALE_SUBMIT_MS = 2 * 60 * 1000;
+
+    // createOrder answers that do not prove the upstream refused the order: transport
+    // errors, timeouts, 5xx, or a 2xx answer without an order id.
+    function submitOutcomeUnknown(created) {
+        if (created?.ok) return !(created.orderId || created.order?.id);
+        const status = Number(created?.status);
+        return !Number.isInteger(status) || status === 0 || status === 408 || status >= 500;
+    }
+
+    async function holdForReview(orderNo, { stage, label, errorCode, errorMessage, card = null, logMessage }) {
+        const patch = { stage, stageLabel: label, errorCode, errorMessage: String(errorMessage || '').slice(0, 500) };
+        if (card) Object.assign(patch, {
+            orbitcardScope: card.scope, orbitcardCardId: card.cardId, cardJobKey: card.jobKey, cardLast4: card.last4 || ''
+        });
+        const updated = await store.updateActiveGeminiOrder(orderNo, patch);
+        if (updated && logMessage) await store.appendGeminiOrderLog(orderNo, logMessage, 'warn');
+        audit({ jobKey: card?.jobKey || orderNo, source: 'gemini', event: 'gemini_order_review', text: `Gemini 订单 ${orderNo} 转人工核对：${label}`,
+            data: { order_no: orderNo, stage, error_code: errorCode } });
+        return updated || store.getGeminiOrderByNo(orderNo);
+    }
+
+    function fundingUnresolvedReview(orderNo, error) {
+        return holdForReview(orderNo, {
+            stage: 'FUNDING_UNKNOWN',
+            label: '补款结果待核对，已保留支付卡和 CDK',
+            errorCode: error.code || 'GEMINI_FUNDING_UNKNOWN',
+            errorMessage: error.message,
+            card: { scope: error.scope, cardId: error.cardId, jobKey: error.cardJobKey, last4: error.cardLast4 },
+            logMessage: `补款结果未知（${error.message}），保留卡片 ****${error.cardLast4 || ''} 与 CDK，后台继续只读核对原补款`
+        });
+    }
+
+    function submitUnknownReview(orderNo, created, card) {
+        const detail = created?.ok ? '上游未返回订单号' : (created?.detail || created?.error || '网络超时');
+        return holdForReview(orderNo, {
+            stage: 'SUBMIT_UNKNOWN',
+            label: '提交结果未知，已保留支付卡和 CDK，等待人工核对',
+            errorCode: created?.error || 'UPSTREAM_SUBMIT_UNKNOWN',
+            errorMessage: sanitizeCustomerReason(detail),
+            card,
+            logMessage: `提交订阅结果未知（${sanitizeCustomerReason(detail)}），上游可能已建单，保留卡片与 CDK 等待人工核对`
+        });
+    }
 
     function cleanupEphemeral() {
         const now = Date.now();
@@ -561,103 +610,138 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
             return { ok: false, error: claim.error, message: claim.message, existingOrder: claim.existingOrder ? publicOrderView(claim.existingOrder) : null };
         }
 
-        if (slot.authMode === 'manual' && slot.manualCookies) {
-            retryCookies.set(orderNo, {
-                email: slot.email,
-                cookies: slot.manualCookies,
-                userAgent: slot.userAgent,
-                expiresAt: Date.now() + 15 * 60 * 1000
-            });
-        }
-        slots.delete(slot.slotId);
-
-        let prepared;
+        inFlight.add(orderNo);
         try {
-            prepared = await cardBridge.allocateAndPrepareCard({
-                orderNo,
-                attemptNo: 1,
-                planType: plan.type,
+            if (slot.authMode === 'manual' && slot.manualCookies) {
+                retryCookies.set(orderNo, {
+                    email: slot.email,
+                    cookies: slot.manualCookies,
+                    userAgent: slot.userAgent,
+                    expiresAt: Date.now() + 15 * 60 * 1000
+                });
+            }
+            slots.delete(slot.slotId);
+
+            let prepared;
+            try {
+                prepared = await cardBridge.allocateAndPrepareCard({
+                    orderNo,
+                    attemptNo: 1,
+                    planType: plan.type,
+                    countryCode: finalCountry,
+                    excludeCardIds: [],
+                    geminiCfg: cfg
+                });
+            } catch (error) {
+                if (error?.unresolved) {
+                    retryCookies.delete(orderNo);
+                    const held = await fundingUnresolvedReview(orderNo, error);
+                    return { ok: false, error: error.code || 'GEMINI_FUNDING_UNKNOWN', message: '补款结果待核对，CDK 已保留，请稍后查询订单或联系客服', order: publicOrderView(held) };
+                }
+                const failedOrder = await store.settleGeminiOrderFailure({
+                    orderNo,
+                    status: 'FAILED',
+                    stage: 'CARD_PREP_FAILED',
+                    stageLabel: '支付卡准备失败',
+                    errorCode: error.code || 'CARD_PREP_FAILED',
+                    errorMessage: error.message || '支付卡分配或补款失败',
+                    disableCard: false,
+                    releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
+                    logMessage: `选卡/补款失败：${error.message}`
+                });
+                retryCookies.delete(orderNo);
+                return { ok: false, error: error.code || 'CARD_PREP_FAILED', message: error.message, order: publicOrderView(failedOrder) };
+            }
+
+            const submittingOrder = await store.updateActiveGeminiOrder(orderNo, {
+                orbitcardScope: prepared.scope,
+                orbitcardCardId: prepared.cardId,
+                cardJobKey: prepared.jobKey,
+                cardLast4: prepared.last4,
+                fundingMode: prepared.fundingMode,
+                fundingKey: prepared.fundingKey,
+                fundingAmount: prepared.funded ? prepared.fundingAmount : null,
+                triedCardIds: [prepared.cardId],
+                stage: 'SUBMITTING',
+                stageLabel: '支付卡已就绪，正在提交 Google AI 订阅...'
+            });
+            if (!submittingOrder) {
+                prepared.cardPayload = null;
+                retryCookies.delete(orderNo);
+                await store.settleExternalCardUse?.(prepared.jobKey, { outcome: 'released', disableCard: false }).catch(() => {});
+                const closed = await store.getGeminiOrderByNo(orderNo);
+                return { ok: false, error: 'ORDER_ALREADY_CLOSED', message: '订单已被取消或结束', order: publicOrderView(closed) };
+            }
+            await store.appendGeminiOrderLog(orderNo,
+                prepared.funded
+                    ? `已分配共享卡 ****${prepared.last4}，完成 Gemini 独立补款 ${prepared.fundingAmount} USD（策略：${prepared.fundingMode}），正在提交订阅`
+                    : `已分配共享卡 ****${prepared.last4}（余额充足，免补款），正在提交订阅`
+            );
+
+            const proxy = resolveProxy(cfg, finalCountry);
+            const created = await upstream.createOrder({
+                planId: plan.upstreamPlanId,
                 countryCode: finalCountry,
-                excludeCardIds: [],
-                geminiCfg: cfg
+                sessionId: slot.sessionId,
+                sessionToken: slot.sessionToken,
+                cardPayload: prepared.cardPayload,
+                proxy
             });
-        } catch (error) {
-            const failedOrder = await store.settleGeminiOrderFailure({
-                orderNo,
-                status: 'FAILED',
-                stage: 'CARD_PREP_FAILED',
-                stageLabel: '支付卡准备失败',
-                errorCode: error.code || 'CARD_PREP_FAILED',
-                errorMessage: error.message || '支付卡分配或补款失败',
-                disableCard: false,
-                releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
-                logMessage: `选卡/补款失败：${error.message}`
+            // Drop sensitive card payload reference immediately after HTTP submission.
+            prepared.cardPayload = null;
+
+            if (submitOutcomeUnknown(created)) {
+                retryCookies.delete(orderNo);
+                const held = await submitUnknownReview(orderNo, created, prepared);
+                return { ok: false, error: 'UPSTREAM_SUBMIT_UNKNOWN', message: '提交结果未知，CDK 已保留，请稍后查询订单或联系客服', order: publicOrderView(held) };
+            }
+            if (!created.ok) {
+                const errMsg = sanitizeCustomerReason(created.detail || created.error || '提交上游订阅订单失败');
+                const cardFail = isCardRelatedFailure(created.data, `${created.error || ''} ${errMsg}`);
+                const failedOrder = await store.settleGeminiOrderFailure({
+                    orderNo,
+                    status: 'FAILED',
+                    stage: 'SUBMIT_FAILED',
+                    stageLabel: '提交订阅失败',
+                    errorCode: created.error || 'UPSTREAM_CREATE_FAILED',
+                    errorMessage: errMsg,
+                    disableCard: cardFail,
+                    disableReason: `Gemini 建单阶段卡片失败：${errMsg}`,
+                    releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
+                    logMessage: `提交订阅失败：${errMsg}`
+                });
+                retryCookies.delete(orderNo);
+                return { ok: false, error: created.error || 'UPSTREAM_CREATE_FAILED', message: errMsg, order: publicOrderView(failedOrder) };
+            }
+
+            const classified = classifyUpstreamOrder(created.order);
+            const runningOrder = await store.updateActiveGeminiOrder(orderNo, {
+                status: 'RUNNING',
+                stage: classified.stage,
+                stageLabel: classified.label,
+                upstreamOrderId: created.orderId || created.order?.id || null,
+                upstreamStatus: created.order?.status || 'QUEUED',
+                upstreamSnapshot: created.order || null
             });
-            retryCookies.delete(orderNo);
-            return { ok: false, error: error.code || 'CARD_PREP_FAILED', message: error.message, order: publicOrderView(failedOrder) };
+            if (!runningOrder) return cancelLateUpstreamOrder(orderNo, created);
+            await store.appendGeminiOrderLog(orderNo, `已提交至开通引擎（单号 ${created.orderId || '-'}），正在自动绑卡并激活订阅`);
+            startPolling(orderNo);
+            return { ok: true, order: publicOrderView(runningOrder) };
+        } finally {
+            inFlight.delete(orderNo);
         }
+    }
 
-        await store.updateGeminiOrder(orderNo, {
-            orbitcardScope: prepared.scope,
-            orbitcardCardId: prepared.cardId,
-            cardJobKey: prepared.jobKey,
-            cardLast4: prepared.last4,
-            fundingMode: prepared.fundingMode,
-            fundingKey: prepared.fundingKey,
-            fundingAmount: prepared.funded ? prepared.fundingAmount : null,
-            triedCardIds: [prepared.cardId],
-            stage: 'SUBMITTING',
-            stageLabel: '支付卡已就绪，正在提交 Google AI 订阅...'
-        });
-        await store.appendGeminiOrderLog(orderNo,
-            prepared.funded
-                ? `已分配共享卡 ****${prepared.last4}，完成 Gemini 独立补款 ${prepared.fundingAmount} USD（策略：${prepared.fundingMode}），正在提交订阅`
-                : `已分配共享卡 ****${prepared.last4}（余额充足，免补款），正在提交订阅`
-        );
-
-        const proxy = resolveProxy(cfg, finalCountry);
-        const created = await upstream.createOrder({
-            planId: plan.upstreamPlanId,
-            countryCode: finalCountry,
-            sessionId: slot.sessionId,
-            sessionToken: slot.sessionToken,
-            cardPayload: prepared.cardPayload,
-            proxy
-        });
-        // Drop sensitive card payload reference immediately after HTTP submission.
-        prepared.cardPayload = null;
-
-        if (!created.ok) {
-            const errMsg = sanitizeCustomerReason(created.detail || created.error || '提交上游订阅订单失败');
-            const cardFail = isCardRelatedFailure(created.data, `${created.error || ''} ${errMsg}`);
-            const failedOrder = await store.settleGeminiOrderFailure({
-                orderNo,
-                status: 'FAILED',
-                stage: 'SUBMIT_FAILED',
-                stageLabel: '提交订阅失败',
-                errorCode: created.error || 'UPSTREAM_CREATE_FAILED',
-                errorMessage: errMsg,
-                disableCard: cardFail,
-                disableReason: `Gemini 建单阶段卡片失败：${errMsg}`,
-                releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
-                logMessage: `提交订阅失败：${errMsg}`
-            });
-            retryCookies.delete(orderNo);
-            return { ok: false, error: created.error || 'UPSTREAM_CREATE_FAILED', message: errMsg, order: publicOrderView(failedOrder) };
-        }
-
-        const classified = classifyUpstreamOrder(created.order);
-        const runningOrder = await store.updateGeminiOrder(orderNo, {
-            status: 'RUNNING',
-            stage: classified.stage,
-            stageLabel: classified.label,
-            upstreamOrderId: created.orderId || created.order?.id || null,
-            upstreamStatus: created.order?.status || 'QUEUED',
-            upstreamSnapshot: created.order || null
-        });
-        await store.appendGeminiOrderLog(orderNo, `已提交至开通引擎（单号 ${created.orderId || '-'}），正在自动绑卡并激活订阅`);
-        startPolling(orderNo);
-        return { ok: true, order: publicOrderView(runningOrder) };
+    // The order was cancelled or settled while createOrder was in flight. Cancel the
+    // late upstream order and keep its id on the record for the administrator.
+    async function cancelLateUpstreamOrder(orderNo, created) {
+        const upstreamOrderId = created.orderId || created.order?.id || null;
+        const cancelled = upstreamOrderId ? await upstream.cancelOrder(upstreamOrderId).catch(() => ({ ok: false })) : { ok: false };
+        await store.appendGeminiOrderLog(orderNo, `订单已结束，但上游随后返回新单 ${upstreamOrderId || '-'}；${cancelled.ok ? '已请求上游取消' : '上游取消未确认，请人工核对是否扣次或绑卡'}`, 'warn');
+        audit({ jobKey: orderNo, source: 'gemini', event: 'gemini_late_upstream_order', text: `Gemini 订单 ${orderNo} 结束后收到上游新单 ${upstreamOrderId || '-'}`,
+            data: { order_no: orderNo, upstream_order_id: upstreamOrderId, cancel_confirmed: Boolean(cancelled.ok) } });
+        const orderRecord = await store.getGeminiOrderByNo(orderNo);
+        return { ok: false, error: 'ORDER_ALREADY_CLOSED', message: '订单已被取消或结束，本次提交已撤回', order: publicOrderView(orderRecord), orderRecord };
     }
 
     async function handleCardFailureRetry(order, cfg, errMessage) {
@@ -759,6 +843,10 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
             });
         } catch (error) {
             retryCookies.delete(order.orderNo);
+            if (error?.unresolved) {
+                await store.updateActiveGeminiOrder(order.orderNo, { retryWaiting: false, retryCount: nextRetry, triedCardIds });
+                return fundingUnresolvedReview(order.orderNo, error);
+            }
             return store.settleGeminiOrderFailure({
                 orderNo: order.orderNo,
                 errorCode: error.code || 'RETRY_NO_CARD',
@@ -767,6 +855,30 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
                 releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
                 logMessage: `换卡选卡/补款失败：${error.message}`
             });
+        }
+
+        // Record the new attempt before sending it, so a crash or late answer can be
+        // reconciled from the database instead of re-reading the previous failed order.
+        const attemptCard = { scope: prepared.scope, cardId: prepared.cardId, jobKey: prepared.jobKey, last4: prepared.last4 };
+        const submitting = await store.updateActiveGeminiOrder(order.orderNo, {
+            stage: 'SUBMITTING',
+            stageLabel: '已更换支付卡，正在重新提交订阅...',
+            upstreamOrderId: null,
+            orbitcardScope: prepared.scope,
+            orbitcardCardId: prepared.cardId,
+            cardJobKey: prepared.jobKey,
+            cardLast4: prepared.last4,
+            retryCount: nextRetry,
+            triedCardIds: [...new Set([...triedCardIds, prepared.cardId])],
+            retryWaiting: false,
+            retrySlotId: null,
+            retrySlotToken: null,
+            retryPushUrl: null
+        });
+        if (!submitting) {
+            prepared.cardPayload = null;
+            await store.settleExternalCardUse?.(prepared.jobKey, { outcome: 'released', disableCard: false }).catch(() => {});
+            return store.getGeminiOrderByNo(order.orderNo);
         }
 
         const proxy = resolveProxy(cfg, order.countryCode);
@@ -780,6 +892,10 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
         });
         prepared.cardPayload = null;
 
+        if (submitOutcomeUnknown(created)) {
+            retryCookies.delete(order.orderNo);
+            return submitUnknownReview(order.orderNo, created, attemptCard);
+        }
         if (!created.ok) {
             const errMsg = sanitizeCustomerReason(created.detail || created.error || '换卡重试提交失败');
             const cardFail = isCardRelatedFailure(created.data, `${created.error || ''} ${errMsg}`);
@@ -802,7 +918,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
         }
 
         const classified = classifyUpstreamOrder(created.order);
-        const updated = await store.updateGeminiOrder(order.orderNo, {
+        const updated = await store.updateActiveGeminiOrder(order.orderNo, {
             status: 'RUNNING',
             stage: classified.stage,
             stageLabel: classified.label,
@@ -826,6 +942,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
             errorCode: null,
             errorMessage: null
         });
+        if (!updated) return (await cancelLateUpstreamOrder(order.orderNo, created)).orderRecord;
         await store.appendGeminiOrderLog(order.orderNo, `已更换共享卡 ****${prepared.last4} 并重新提交订单（单号 ${created.orderId || '-'}）`, 'info');
         startPolling(order.orderNo);
         return updated;
@@ -868,7 +985,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
     }
 
     async function syncOrderStatus(orderNo) {
-        if (syncingOrders.has(orderNo)) return store.getGeminiOrderByNo(orderNo);
+        if (isBusy(orderNo)) return store.getGeminiOrderByNo(orderNo);
         syncingOrders.add(orderNo);
         try {
             const order = await store.getGeminiOrderByNo(orderNo);
@@ -998,8 +1115,16 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
         if (['SUCCESS', 'FAILED', 'CANCELLED'].includes(order.status)) {
             return { ok: true, order: publicOrderView(order) };
         }
+        if (isBusy(order.orderNo)) {
+            return { ok: false, error: 'ORDER_BUSY', message: '订单正在分配支付卡或提交上游，请稍后再取消' };
+        }
         if (order.upstreamOrderId) {
-            await upstream.cancelOrder(order.upstreamOrderId).catch(() => {});
+            // Releasing the card while the upstream order may still bind it would let
+            // ChatGPT or another Gemini order use the same card at the same time.
+            const cancelled = await upstream.cancelOrder(order.upstreamOrderId).catch(() => ({ ok: false }));
+            if (!cancelled?.ok) {
+                return { ok: false, error: 'UPSTREAM_CANCEL_UNCONFIRMED', message: '上游未确认取消，已保留支付卡；请先同步订单状态后再处理' };
+            }
         }
         stopPolling(order.orderNo);
         retryCookies.delete(order.orderNo);
@@ -1018,16 +1143,84 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
         return { ok: true, order: publicOrderView(settled) };
     }
 
+    async function releaseCdk(orderNo) {
+        const order = await store.getGeminiOrderByNo(orderNo);
+        if (!order) throw new Error('Gemini 订单不存在');
+        if (isBusy(order.orderNo)) throw new Error('订单正在分配支付卡或提交上游，请稍后再退回 CDK');
+        if (['PENDING', 'RUNNING'].includes(order.status) && order.upstreamOrderId) {
+            throw new Error('订单已提交上游，请先取消订单（确认上游取消）后再退回 CDK');
+        }
+        stopPolling(order.orderNo);
+        retryCookies.delete(order.orderNo);
+        return store.releaseGeminiOrderCdk(order.orderNo);
+    }
+
+    // Orders without an upstream order id are not polled. After a restart (or a failed
+    // final write) they would hold their card and CDK forever, so settle them here:
+    // - unresolved funding: read-only reconcile; release once every funding has a result
+    // - may have been submitted: keep card and CDK for manual review
+    // - never submitted: fail and release the card like any preparation failure
+    async function recoverInterruptedOrder(order, cfg) {
+        const updatedMs = Date.parse(order.updatedAt || order.createdAt || '');
+        if (Number.isFinite(updatedMs) && Date.now() - updatedMs < STALE_SUBMIT_MS) return;
+        if (order.stage === 'SUBMIT_UNKNOWN') return;
+        const unresolved = typeof store.listUnresolvedGeminiFundings === 'function'
+            ? await store.listUnresolvedGeminiFundings(order.orderNo) : [];
+        if (unresolved.length && fundingService && getOrbitConfig) {
+            const orbitCfg = await getOrbitConfig();
+            for (const funding of unresolved) await fundingService.reconcileFunding(orbitCfg, funding).catch(() => ({ state: 'unknown' }));
+        }
+        const stillOpen = unresolved.length && typeof store.listUnresolvedGeminiFundings === 'function'
+            ? await store.listUnresolvedGeminiFundings(order.orderNo) : [];
+        if (stillOpen.length) {
+            if (order.stage !== 'FUNDING_UNKNOWN') {
+                await holdForReview(order.orderNo, { stage: 'FUNDING_UNKNOWN', label: '补款结果待核对，已保留支付卡和 CDK',
+                    errorCode: 'GEMINI_FUNDING_UNKNOWN', errorMessage: '补款结果未知，等待核对原补款',
+                    logMessage: '服务中断后发现未结束的补款，保留卡片与 CDK，后台继续只读核对' });
+            }
+            return;
+        }
+        if (order.stage === 'SUBMITTING') {
+            await holdForReview(order.orderNo, { stage: 'SUBMIT_UNKNOWN', label: '提交结果未知，已保留支付卡和 CDK，等待人工核对',
+                errorCode: 'UPSTREAM_SUBMIT_INTERRUPTED', errorMessage: '提交上游时服务中断，上游可能已建单',
+                logMessage: '提交上游时服务中断，无法确认上游是否已建单，保留卡片与 CDK 等待人工核对' });
+            return;
+        }
+        const fundingWasOpen = unresolved.length > 0 || order.stage === 'FUNDING_UNKNOWN';
+        retryCookies.delete(order.orderNo);
+        await store.settleGeminiOrderFailure({
+            orderNo: order.orderNo,
+            status: 'FAILED',
+            stage: 'CARD_PREP_FAILED',
+            stageLabel: '支付卡准备中断',
+            errorCode: fundingWasOpen ? 'GEMINI_FUNDING_RECONCILED' : 'PREPARATION_INTERRUPTED',
+            errorMessage: fundingWasOpen ? '原补款已核对，本次未提交订阅，请重新兑换' : '准备支付时服务中断，本次未提交订阅，请重新兑换',
+            disableCard: false,
+            releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
+            logMessage: fundingWasOpen ? '原补款已有结果，本次未提交订阅，已释放卡片' : '准备支付时服务中断，未提交订阅，已释放卡片'
+        });
+    }
+
     async function recoverActiveOrders() {
         cleanupEphemeral();
         if (typeof store.listActiveGeminiOrders !== 'function') return;
         const active = await store.listActiveGeminiOrders(50);
+        let cfg = null;
         for (const order of active) {
-            if (!order.retryWaiting && order.upstreamOrderId) {
+            if (order.retryWaiting || isBusy(order.orderNo)) continue;
+            if (order.upstreamOrderId) {
                 await syncOrderStatus(order.orderNo).catch(() => {});
+                continue;
             }
+            cfg = cfg || await store.getGeminiConfig();
+            syncingOrders.add(order.orderNo);
+            try { await recoverInterruptedOrder(order, cfg); }
+            catch (_) { /* retried on the next tick */ }
+            finally { syncingOrders.delete(order.orderNo); }
         }
     }
+
+    function inFlightCount() { return inFlight.size; }
 
     return {
         publicConfigPayload,
@@ -1041,7 +1234,9 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
         continueCardRetry,
         lookupOrder,
         cancelOrder,
+        releaseCdk,
         recoverActiveOrders,
+        inFlightCount,
         isCardRelatedFailure
     };
 }

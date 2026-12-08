@@ -12,7 +12,11 @@ const { computeGeminiTarget, GeminiFundingError } = require('./gemini-funding-se
 // 2. Runs Gemini's INDEPENDENT funding strategy (diff / fixed / none).
 // 3. Fetches plaintext PAN/exp/CVV via single-card cardDetail(reveal_sensitive: true)
 //    strictly in memory right before submitting to gemini.vpss.eu.cc.
-function createGeminiCardBridge({ store, cardsApi, fundingService, audit = () => {} }) {
+const ALLOCATION_BUSY_ATTEMPTS = 3;
+const ALLOCATION_BUSY_DELAY_MS = 2000;
+
+function createGeminiCardBridge({ store, cardsApi, fundingService, audit = () => {},
+    sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     function buildUpstreamCardPayload(sensitive, countryCode) {
         const fallback = generateBillingAddress(countryCode);
         const billing = sensitive.billing && typeof sensitive.billing === 'object' ? sensitive.billing : {};
@@ -94,7 +98,18 @@ function createGeminiCardBridge({ store, cardsApi, fundingService, audit = () =>
         const excludeSet = new Set((Array.isArray(excludeCardIds) ? excludeCardIds : []).map(Number).filter(Number.isFinite));
 
         // Phase 1: Acquire shared card allocation lock, sync live cards, pick & reserve one card.
-        const reserved = await store.withCardAllocationLock(orbitCfg.base_url, async locked => {
+        // ChatGPT holds the same allocation lock while it syncs and reserves. Wait a
+        // little instead of failing the order (and refunding its CDK) on a busy lock.
+        const withAllocationLock = async fn => {
+            for (let attempt = 1; ; attempt++) {
+                try { return await store.withCardAllocationLock(orbitCfg.base_url, fn); }
+                catch (error) {
+                    if (error?.code !== 'CARD_ALLOCATION_BUSY' || attempt >= ALLOCATION_BUSY_ATTEMPTS) throw error;
+                    await sleep(ALLOCATION_BUSY_DELAY_MS);
+                }
+            }
+        };
+        const reserved = await withAllocationLock(async locked => {
             const liveMap = await syncLiveCardsIfPossible(orbitCfg, locked, jobKey);
             const managed = await locked.listCards();
             const candidates = rankCandidates(managed, liveMap, {
@@ -162,6 +177,15 @@ function createGeminiCardBridge({ store, cardsApi, fundingService, audit = () =>
                 cardPayload
             };
         } catch (error) {
+            if (error?.unresolved) {
+                // A recharge may still land on this card. Keep the reservation so neither
+                // ChatGPT nor another Gemini order can pick it until the funding is reconciled.
+                error.cardJobKey = jobKey;
+                error.cardId = Number(reserved.card_id);
+                error.cardLast4 = reserved.last4 || '';
+                error.scope = scope;
+                throw error;
+            }
             // Release reservation cleanly if preparation/funding/sensitive-read failed BEFORE upstream submission.
             if (typeof store.settleExternalCardUse === 'function') {
                 await store.settleExternalCardUse(jobKey, { outcome: 'released', disableCard: false }).catch(() => {});

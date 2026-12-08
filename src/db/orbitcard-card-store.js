@@ -82,6 +82,13 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
             const rows = await query('SELECT * FROM orbitcard_card_issues WHERE scope=? AND job_key=? ORDER BY created_at DESC LIMIT 1', [scope, jobKey]);
             return rows[0] || null;
         }
+        // Gemini keeps its own funding table. A recharge whose result is still open can
+        // land on the card later, so neither payment path may reserve that card meanwhile.
+        async function hasUnresolvedGeminiFunding(cardId, opts) {
+            const rows = await runQuery(`SELECT funding_key FROM gemini_card_fundings
+                WHERE scope=? AND card_id=? AND state IN ('prepared','pending','unknown') LIMIT 1`, [scope, cardId], opts);
+            return rows.length > 0;
+        }
         async function reserveCard(cardId, jobKey, planType) {
             const plan = planFor(planType);
             return transaction(async tx => {
@@ -101,7 +108,7 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
                     throw new CardPreparationError('本任务已绑定卡片，不允许更换支付卡');
                 }
                 if (!card || card.active_job || card.provider_status !== 'ACTIVE'
-                    || !poolPolicy.eligible(card)) return null;
+                    || !poolPolicy.eligible(card) || await hasUnresolvedGeminiFunding(cardId, opts)) return null;
                 await runExecute('INSERT INTO orbitcard_card_uses (job_key,scope,card_id,plan_type,state) VALUES (?,?,?,?,\'reserved\')', [jobKey,scope,cardId,plan], opts);
                 await runExecute('UPDATE orbitcard_managed_cards SET active_job=? WHERE scope=? AND card_id=?', [jobKey,scope,cardId], opts);
                 await runExecute('UPDATE task_logs SET orbitcard_card_id=? WHERE job_key=?', [cardId,jobKey], opts);
@@ -202,7 +209,8 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
                     }
                     throw new CardPreparationError('本任务已绑定卡片，不允许重复占卡');
                 }
-                if (!card || card.active_job || card.provider_status !== 'ACTIVE' || !poolPolicy.eligible(card)) return null;
+                if (!card || card.active_job || card.provider_status !== 'ACTIVE' || !poolPolicy.eligible(card)
+                    || await hasUnresolvedGeminiFunding(cardId, opts)) return null;
                 await runExecute("INSERT INTO orbitcard_card_uses (job_key,scope,card_id,plan_type,state) VALUES (?,?,?,?,'reserved')",
                     [jobKey, scope, cardId, String(planType || 'gemini').slice(0, 64)], opts);
                 await runExecute('UPDATE orbitcard_managed_cards SET active_job=? WHERE scope=? AND card_id=?', [jobKey, scope, cardId], opts);

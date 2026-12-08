@@ -243,6 +243,12 @@ test('Gemini manual-cookie redemption auto-retries once with a second card on ca
             orders.set(no, next);
             return next;
         },
+        updateActiveGeminiOrder: async (no, patch) => {
+            if (!['PENDING', 'RUNNING'].includes(orders.get(no)?.status)) return null;
+            const next = { ...orders.get(no), ...patch, updatedAt: new Date().toISOString() };
+            orders.set(no, next);
+            return next;
+        },
         appendGeminiOrderLog: async (no, message, level = 'info') => {
             const cur = orders.get(no);
             cur.logs = [...(cur.logs || []), { at: new Date().toISOString(), level, message }];

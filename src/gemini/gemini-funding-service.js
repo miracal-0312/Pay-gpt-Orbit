@@ -5,12 +5,25 @@ const money = require('../orbitcard/orbitcard-money');
 const { cardScope } = require('../orbitcard/orbitcard-card-policy');
 
 class GeminiFundingError extends Error {
-    constructor(message, code = 'GEMINI_FUNDING_FAILED') {
+    constructor(message, code = 'GEMINI_FUNDING_FAILED', { unresolved = false } = {}) {
         super(message);
         this.name = 'GeminiFundingError';
         this.code = code;
+        // unresolved: a recharge may have reached Orbitcard and its result is not
+        // known yet. The card must stay reserved until the original funding is reconciled.
+        this.unresolved = Boolean(unresolved);
     }
 }
+
+// Only an HTTP 4xx answer (other than 408) proves Orbitcard did not accept the
+// recharge. Transport errors, timeouts and 5xx answers leave the outcome unknown.
+function rechargeDefinitelyRejected(res) {
+    const status = Number(res?.status);
+    if (res?.requestError?.submission_outcome === 'unknown') return false;
+    return Number.isInteger(status) && status >= 400 && status < 500 && status !== 408;
+}
+
+const UNRESOLVED_FUNDING_STATES = Object.freeze(['prepared', 'pending', 'unknown']);
 
 // Round a positive micro-unit amount UP to the nearest cent (10^6 units = $0.01)
 // so differential top-ups never leave a card $0.001 short of targetBalance.
@@ -138,7 +151,9 @@ function createGeminiFundingService({
 
         // 2. Persist independent Gemini funding intent with its own idempotency key.
         const scope = cardScope(orbitCfg.base_url);
-        const fundingKey = `gfund-${crypto.randomUUID()}`;
+        // One fixed key per card attempt: a repeated run of the same attempt reuses
+        // the same key, and the primary key on gemini_card_fundings refuses a second intent.
+        const fundingKey = jobKey ? `gfund-${jobKey}` : `gfund-${crypto.randomUUID()}`;
         if (typeof store.createGeminiFunding === 'function') {
             await store.createGeminiFunding({
                 funding_key: fundingKey,
@@ -170,10 +185,17 @@ function createGeminiFundingService({
         );
         if (!recharge.success || recharge.status !== 200) {
             const msg = recharge.error || 'Orbitcard 卡片补款请求失败';
-            if (typeof store.updateGeminiFunding === 'function') {
-                await store.updateGeminiFunding(fundingKey, { state: 'failed', message: msg });
+            if (rechargeDefinitelyRejected(recharge)) {
+                if (typeof store.updateGeminiFunding === 'function') {
+                    await store.updateGeminiFunding(fundingKey, { state: 'failed', message: msg });
+                }
+                throw new GeminiFundingError(msg, 'ORBITCARD_RECHARGE_FAILED');
             }
-            throw new GeminiFundingError(msg, 'ORBITCARD_RECHARGE_FAILED');
+            const unknownMsg = `补款请求结果未知（${msg}），保留卡片占用，等待核对原补款`;
+            if (typeof store.updateGeminiFunding === 'function') {
+                await store.updateGeminiFunding(fundingKey, { state: 'unknown', message: unknownMsg.slice(0, 255) });
+            }
+            throw new GeminiFundingError(unknownMsg, 'GEMINI_FUNDING_UNKNOWN', { unresolved: true });
         }
 
         let providerOrderNo = typeof recharge.data?.order_no === 'string' ? recharge.data.order_no : '';
@@ -190,75 +212,107 @@ function createGeminiFundingService({
         }
 
         // 4. Confirm recharge completion and verify card balance reached targetUnits.
-        let latestCard = currentCard;
-        for (let attempt = 0; attempt < maxConfirmPolls; attempt++) {
-            if (['failed', 'refunded'].includes(providerStatus) && completed) {
-                if (typeof store.updateGeminiFunding === 'function') {
-                    await store.updateGeminiFunding(fundingKey, { state: 'failed', provider_status: providerStatus, message: 'Orbitcard 返回补款失败' });
-                }
-                throw new GeminiFundingError('Orbitcard 返回卡片补款失败，请检查卡台资金流水', 'ORBITCARD_RECHARGE_FAILED');
-            }
-
-            if (providerStatus === 'success' && completed) {
-                latestCard = await cardsApi.cardDetail(orbitCfg, currentCard.card_id);
-                if (latestCard.balance_amount != null && money.units(latestCard.balance_amount) >= target.targetUnits) {
-                    if (typeof store.cardMethods === 'function') {
-                        await store.cardMethods(orbitCfg.base_url).syncCards([latestCard]).catch(() => {});
-                    }
+        try {
+            let latestCard = currentCard;
+            for (let attempt = 0; attempt < maxConfirmPolls; attempt++) {
+                if (['failed', 'refunded'].includes(providerStatus) && completed) {
                     if (typeof store.updateGeminiFunding === 'function') {
-                        await store.updateGeminiFunding(fundingKey, {
-                            state: 'ready',
-                            order_no_provider: providerOrderNo,
-                            provider_status: 'success',
-                            balance_after: money.cents(money.units(latestCard.balance_amount)),
-                            message: 'Gemini 独立补款已到账并校验通过'
-                        });
+                        await store.updateGeminiFunding(fundingKey, { state: 'failed', provider_status: providerStatus, message: 'Orbitcard 返回补款失败' });
                     }
-                    audit({
-                        jobKey,
-                        source: 'gemini',
-                        event: 'gemini_funding_ready',
-                        text: `Gemini 补款到账：卡 ${currentCard.card_id} 余额 ${latestCard.balance_amount} USD`,
-                        data: { order_no: orderNo, card_id: currentCard.card_id, funding_key: fundingKey, balance_after: latestCard.balance_amount }
-                    });
-                    return {
-                        funded: true,
-                        fundingMode: target.fundingMode,
-                        fundingKey,
-                        providerOrderNo,
-                        amount: plan.amountStr,
-                        targetBalance: target.targetDecimal,
-                        card: latestCard
-                    };
+                    throw new GeminiFundingError('Orbitcard 返回卡片补款失败，请检查卡台资金流水', 'ORBITCARD_RECHARGE_FAILED');
                 }
-            }
 
-            if (attempt < maxConfirmPolls - 1) {
-                await sleep(pollDelayMs);
-                if (providerOrderNo && (PENDING_STATUSES.has(providerStatus) || !completed)) {
-                    const flowRes = await queryRechargeFlow(orbitCfg, currentCard.card_id, providerOrderNo, jobKey);
-                    if (flowRes.ok && flowRes.row) {
-                        providerStatus = String(flowRes.row.status || providerStatus).toLowerCase();
-                        completed = flowRes.row.completed == null || flowRes.row.completed === true;
-                    }
-                } else {
+                if (providerStatus === 'success' && completed) {
                     latestCard = await cardsApi.cardDetail(orbitCfg, currentCard.card_id);
                     if (latestCard.balance_amount != null && money.units(latestCard.balance_amount) >= target.targetUnits) {
-                        providerStatus = 'success';
-                        completed = true;
+                        if (typeof store.cardMethods === 'function') {
+                            await store.cardMethods(orbitCfg.base_url).syncCards([latestCard]).catch(() => {});
+                        }
+                        if (typeof store.updateGeminiFunding === 'function') {
+                            await store.updateGeminiFunding(fundingKey, {
+                                state: 'ready',
+                                order_no_provider: providerOrderNo,
+                                provider_status: 'success',
+                                balance_after: money.cents(money.units(latestCard.balance_amount)),
+                                message: 'Gemini 独立补款已到账并校验通过'
+                            });
+                        }
+                        audit({
+                            jobKey,
+                            source: 'gemini',
+                            event: 'gemini_funding_ready',
+                            text: `Gemini 补款到账：卡 ${currentCard.card_id} 余额 ${latestCard.balance_amount} USD`,
+                            data: { order_no: orderNo, card_id: currentCard.card_id, funding_key: fundingKey, balance_after: latestCard.balance_amount }
+                        });
+                        return {
+                            funded: true,
+                            fundingMode: target.fundingMode,
+                            fundingKey,
+                            providerOrderNo,
+                            amount: plan.amountStr,
+                            targetBalance: target.targetDecimal,
+                            card: latestCard
+                        };
+                    }
+                }
+
+                if (attempt < maxConfirmPolls - 1) {
+                    await sleep(pollDelayMs);
+                    if (providerOrderNo && (PENDING_STATUSES.has(providerStatus) || !completed)) {
+                        const flowRes = await queryRechargeFlow(orbitCfg, currentCard.card_id, providerOrderNo, jobKey);
+                        if (flowRes.ok && flowRes.row) {
+                            providerStatus = String(flowRes.row.status || providerStatus).toLowerCase();
+                            completed = flowRes.row.completed == null || flowRes.row.completed === true;
+                        }
+                    } else {
+                        latestCard = await cardsApi.cardDetail(orbitCfg, currentCard.card_id);
+                        if (latestCard.balance_amount != null && money.units(latestCard.balance_amount) >= target.targetUnits) {
+                            providerStatus = 'success';
+                            completed = true;
+                        }
                     }
                 }
             }
+        } catch (error) {
+            if (error instanceof GeminiFundingError) throw error;
+            // The recharge was already sent: a read failure here does not prove anything.
+            if (typeof store.updateGeminiFunding === 'function') {
+                await store.updateGeminiFunding(fundingKey, { state: 'unknown', message: '补款已提交，核对到账时出错，保留卡片等待后台核对' }).catch(() => {});
+            }
+            throw new GeminiFundingError('补款已提交但核对到账时出错，已保留卡片占用等待核对', 'GEMINI_FUNDING_UNKNOWN', { unresolved: true });
         }
 
         const timeoutMsg = '补款已提交但余额尚未同步到位，已停止重复补款，请稍后核对卡台余额';
         if (typeof store.updateGeminiFunding === 'function') {
             await store.updateGeminiFunding(fundingKey, { state: 'unknown', provider_status: providerStatus || 'pending', message: timeoutMsg });
         }
-        throw new GeminiFundingError(timeoutMsg, 'GEMINI_FUNDING_TIMEOUT');
+        throw new GeminiFundingError(timeoutMsg, 'GEMINI_FUNDING_TIMEOUT', { unresolved: true });
     }
 
-    return { ensureCardFunded, computeGeminiTarget, computeTopupPlan, ceilCents };
+    // Read-only check of an unresolved Gemini funding. Never re-sends rechargeCard.
+    // Returns 'ready', 'failed' or 'unknown' (no provider order number, or still processing).
+    async function reconcileFunding(orbitCfg, funding) {
+        if (!funding || !UNRESOLVED_FUNDING_STATES.includes(funding.state)) return { state: funding?.state || 'unknown' };
+        const providerOrderNo = String(funding.order_no_provider || '');
+        if (!providerOrderNo) return { state: 'unknown' };
+        const jobKey = funding.funding_key;
+        const flow = await queryRechargeFlow(orbitCfg, funding.card_id, providerOrderNo, jobKey);
+        if (!flow.ok || !flow.row) return { state: 'unknown' };
+        const status = String(flow.row.status || '').toLowerCase();
+        const completed = flow.row.completed == null || flow.row.completed === true;
+        if (!completed || PENDING_STATUSES.has(status)) return { state: 'unknown' };
+        if (status === 'success') {
+            await store.updateGeminiFunding?.(funding.funding_key, { state: 'ready', provider_status: 'success', message: '后台核对：原补款已到账' });
+            return { state: 'ready' };
+        }
+        if (['failed', 'refunded'].includes(status)) {
+            await store.updateGeminiFunding?.(funding.funding_key, { state: 'failed', provider_status: status, message: '后台核对：原补款失败' });
+            return { state: 'failed' };
+        }
+        return { state: 'unknown' };
+    }
+
+    return { ensureCardFunded, reconcileFunding, computeGeminiTarget, computeTopupPlan, ceilCents };
 }
 
 module.exports = {
@@ -266,5 +320,7 @@ module.exports = {
     GeminiFundingError,
     computeGeminiTarget,
     computeTopupPlan,
-    ceilCents
+    ceilCents,
+    rechargeDefinitelyRejected,
+    UNRESOLVED_FUNDING_STATES
 };

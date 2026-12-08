@@ -194,6 +194,57 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
         return getGeminiOrderByNo(orderNo, options);
     }
 
+    // Update only while the order is still PENDING/RUNNING. Returns null when an admin
+    // cancel or another settlement finished the order in the meantime.
+    async function updateActiveGeminiOrder(orderNo, patch = {}) {
+        return withTransaction(async connection => {
+            const opts = { connection };
+            const rows = await runQuery('SELECT status FROM gemini_orders WHERE order_no = ? FOR UPDATE', [String(orderNo)], opts);
+            if (!rows[0] || !['PENDING', 'RUNNING'].includes(rows[0].status)) return null;
+            return updateGeminiOrder(orderNo, patch, opts);
+        });
+    }
+
+    // Every card attempt of one order uses the job key gem-<orderNo>-<attempt>.
+    function orderJobKeyPattern(orderNo) {
+        const no = String(orderNo || '');
+        if (!/^[A-Za-z0-9]{4,32}$/.test(no)) throw new Error('Gemini 订单号无效');
+        return `gem-${no}-%`;
+    }
+
+    async function listGeminiOrderCardUses(orderNo, options = {}) {
+        return runQuery("SELECT * FROM orbitcard_card_uses WHERE job_key LIKE ? AND state = 'reserved'",
+            [orderJobKeyPattern(orderNo)], options);
+    }
+
+    async function listUnresolvedGeminiFundings(orderNo = null, options = {}) {
+        if (orderNo) {
+            return runQuery(`SELECT * FROM gemini_card_fundings WHERE order_no = ?
+                AND state IN ('prepared','pending','unknown') ORDER BY created_at ASC`, [String(orderNo)], options);
+        }
+        return runQuery(`SELECT * FROM gemini_card_fundings WHERE state IN ('prepared','pending','unknown')
+            ORDER BY updated_at ASC LIMIT 50`, [], options);
+    }
+
+    // Manual reconciliation by an administrator who checked the Orbitcard funding flow.
+    async function resolveGeminiFunding(fundingKey, { state, reason, adminEmail = '' }) {
+        if (!['ready', 'failed'].includes(state)) throw new Error('补款核对结果只能是 ready 或 failed');
+        const text = String(reason || '').trim();
+        if (!text || text.length > 200) throw new Error('请填写 1–200 字的核对说明');
+        return withTransaction(async connection => {
+            const opts = { connection };
+            const [row] = await runQuery('SELECT * FROM gemini_card_fundings WHERE funding_key = ? FOR UPDATE', [String(fundingKey)], opts);
+            if (!row) throw new Error('补款记录不存在');
+            if (!['prepared', 'pending', 'unknown'].includes(row.state)) throw new Error('该补款已有结果，无需人工核对');
+            await runExecute('UPDATE gemini_card_fundings SET state = ?, message = ? WHERE funding_key = ?',
+                [state, `人工核对：${text}`.slice(0, 255), row.funding_key], opts);
+            await runExecute('INSERT INTO admin_login_logs (event, admin_email, detail) VALUES (?, ?, ?)',
+                ['gemini_funding_resolved', String(adminEmail).slice(0, 128),
+                    `补款 ${row.funding_key}（卡 ${row.card_id}，订单 ${row.order_no}）：${row.state} → ${state}；说明：${text}`.slice(0, 1000)], opts);
+            return { ...row, state };
+        });
+    }
+
     async function appendGeminiOrderLog(orderNo, message, level = 'info') {
         return withTransaction(async connection => {
             const opts = { connection };
@@ -328,17 +379,23 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
                 await runExecute('UPDATE cdk_codes SET used_at = COALESCE(used_at, CURRENT_TIMESTAMP) WHERE cdk_code = ?', [current.cdkCode], opts);
             }
 
-            if (current.cardJobKey && typeof settleExternalCardUse === 'function') {
-                await settleExternalCardUse(current.cardJobKey, {
-                    outcome: 'failed',
-                    disableCard,
-                    disableCode,
-                    disableReason: disableReason || errorMessage
-                }, opts);
-            }
+            await releaseOrderCards(current, { disableCard, disableCode, disableReason: disableReason || errorMessage }, opts);
 
             return getGeminiOrderByNo(current.orderNo, opts);
         });
+    }
+
+    // Release the current card (optionally disabling it) and any other reservation an
+    // interrupted attempt of the same order left behind.
+    async function releaseOrderCards(order, { disableCard = false, disableCode, disableReason } = {}, opts) {
+        if (typeof settleExternalCardUse !== 'function') return;
+        if (order.cardJobKey) {
+            await settleExternalCardUse(order.cardJobKey, { outcome: 'failed', disableCard, disableCode, disableReason }, opts);
+        }
+        for (const use of await listGeminiOrderCardUses(order.orderNo, opts)) {
+            if (use.job_key === order.cardJobKey) continue;
+            await settleExternalCardUse(use.job_key, { outcome: 'released', disableCard: false }, opts);
+        }
     }
 
     // Independent Gemini card funding persistence (separate from ChatGPT orbitcard_card_fundings).
@@ -394,9 +451,7 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
             if (order.status === 'PENDING' || order.status === 'RUNNING') {
                 await runExecute(`UPDATE gemini_orders SET status = 'CANCELLED', stage = 'CANCELLED', stage_label = '管理员已手动取消并退回 CDK',
                     retry_waiting = 0, finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) WHERE order_no = ?`, [order.orderNo], opts);
-                if (order.cardJobKey && typeof settleExternalCardUse === 'function') {
-                    await settleExternalCardUse(order.cardJobKey, { outcome: 'released', disableCard: false }, opts);
-                }
+                await releaseOrderCards(order, { disableCard: false }, opts);
             }
             return getGeminiOrderByNo(order.orderNo, opts);
         });
@@ -410,6 +465,10 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
         listGeminiOrders,
         listActiveGeminiOrders,
         updateGeminiOrder,
+        updateActiveGeminiOrder,
+        listGeminiOrderCardUses,
+        listUnresolvedGeminiFundings,
+        resolveGeminiFunding,
         appendGeminiOrderLog,
         claimCdkForGeminiOrder,
         settleGeminiOrderSuccess,

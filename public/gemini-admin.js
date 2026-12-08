@@ -127,10 +127,16 @@
 
         byId('geminiFundingRows').innerHTML = fundings.map(f => {
             const time = f.created_at ? new Date(f.created_at).toLocaleString('zh-CN') : '—';
+            // Unresolved top-ups keep their card out of both payment paths until checked.
+            const resolveActions = ['prepared', 'pending', 'unknown'].includes(f.state)
+                ? `<br><small>结果未确认，卡片暂停分配</small><br>
+                    <button type="button" class="secondary" data-gem-funding="${esc(f.funding_key)}" data-gem-funding-state="ready">核对为已到账</button>
+                    <button type="button" class="secondary" data-gem-funding="${esc(f.funding_key)}" data-gem-funding-state="failed">核对为未到账</button>`
+                : '';
             return `<tr>
                 <td>${esc(time)}<br><code>${esc(f.order_no)}</code></td>
                 <td>卡 ${esc(f.card_id)}<br>${esc(modeLabels[f.funding_mode] || f.funding_mode)} · ${esc(f.amount)} USD</td>
-                <td>${esc(f.state)} / ${esc(f.provider_status || '—')}<br><code>${esc(f.order_no_provider || f.funding_key)}</code><br><small>${esc(f.message || '')}</small></td>
+                <td>${esc(f.state)} / ${esc(f.provider_status || '—')}<br><code>${esc(f.order_no_provider || f.funding_key)}</code><br><small>${esc(f.message || '')}</small>${resolveActions}</td>
                 <td>目标：${esc(f.target_balance)} USD<br>补前：${esc(f.balance_before ?? '—')} → 补后：${esc(f.balance_after ?? '—')}</td>
             </tr>`;
         }).join('') || '<tr><td colspan="4">暂无 Gemini 独立补款记录</td></tr>';
@@ -205,6 +211,18 @@
                 await request(`/api/admin/gemini/orders/${encodeURIComponent(cancelBtn.dataset.gemCancel)}/cancel`, {});
                 await loadGeminiOrders();
             }, '订单已取消');
+            return;
+        }
+        const fundingBtn = event.target.closest('[data-gem-funding]');
+        if (fundingBtn) {
+            const state = fundingBtn.dataset.gemFundingState;
+            const reason = prompt(`已在 Orbitcard 卡台核对补款 ${fundingBtn.dataset.gemFunding} ${state === 'ready' ? '已到账' : '未到账'}？请填写核对说明：`);
+            if (reason && reason.trim()) {
+                perform(async () => {
+                    await request(`/api/admin/gemini/fundings/${encodeURIComponent(fundingBtn.dataset.gemFunding)}/resolve`, { state, reason: reason.trim() });
+                    await loadGeminiOrders();
+                }, '补款核对结果已保存');
+            }
             return;
         }
         const releaseBtn = event.target.closest('[data-gem-release]');

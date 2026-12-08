@@ -194,8 +194,18 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
 
     app.post('/api/admin/gemini/orders/:orderNo/release-cdk', ...adminAuthMw, ...secondaryMw, handle(async (req, res) => {
         await ensureStoreReady();
-        const order = await store.releaseGeminiOrderCdk(req.params.orderNo);
+        const order = await geminiService.releaseCdk(req.params.orderNo);
         res.json({ success: true, order: geminiService.publicOrderView(order), message: '已退回 CDK 为未使用状态' });
+    }, 400));
+
+    // Manual reconciliation of a Gemini top-up whose result Orbitcard never confirmed
+    // (no provider order number). Until resolved, the card stays out of both payment paths.
+    app.post('/api/admin/gemini/fundings/:fundingKey/resolve', ...adminAuthMw, ...secondaryMw, handle(async (req, res) => {
+        await ensureStoreReady();
+        const funding = await store.resolveGeminiFunding(req.params.fundingKey, {
+            state: req.body?.state, reason: req.body?.reason, adminEmail: req.admin?.email || ''
+        });
+        res.json({ success: true, funding, message: '补款核对结果已保存，后台会据此释放订单占用' });
     }, 400));
 }
 

@@ -26,6 +26,10 @@ function harness({ sessionDelayMs = 0 } = {}) {
         getGeminiOrderByNo: async no => orders.get(no) || null,
         getLatestGeminiOrderByCdk: async code => [...orders.values()].find(o => o.cdkCode === code) || null,
         updateGeminiOrder: async (no, patch) => { const next = { ...orders.get(no), ...patch }; orders.set(no, next); return next; },
+        updateActiveGeminiOrder: async (no, patch) => {
+            if (!['PENDING', 'RUNNING'].includes(orders.get(no)?.status)) return null;
+            const next = { ...orders.get(no), ...patch }; orders.set(no, next); return next;
+        },
         appendGeminiOrderLog: async () => [],
         settleGeminiOrderFailure: async ({ orderNo }) => orders.get(orderNo),
         settleExternalCardUse: async () => ({ settled: true })

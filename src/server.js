@@ -99,6 +99,8 @@ const geminiService = createGeminiRedeemService({
     store,
     upstream: geminiUpstream,
     cardBridge: geminiCardBridge,
+    fundingService: geminiFundingService,
+    getOrbitConfig: () => store.getGptApiConfig(),
     audit: entry => runtimeLog.push(entry),
     notify: async (kind, order) => {
         if (!order) return;
@@ -337,7 +339,8 @@ async function shutdown() {
     const timer = setTimeout(() => process.exit(0), 60000);
     timer.unref();
     // Existing tasks keep their persisted identity even if the host forces termination.
-    while (activeJobs.size) await new Promise(resolve => setTimeout(resolve, 500));
+    // Gemini card preparation and upstream submission are not in activeJobs.
+    while (activeJobs.size || geminiService.inFlightCount()) await new Promise(resolve => setTimeout(resolve, 500));
     await emailNotifications.stop();
     await store.close();
     process.exit(0);
