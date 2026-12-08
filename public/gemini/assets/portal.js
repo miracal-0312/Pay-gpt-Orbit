@@ -7,6 +7,7 @@ const state = {
   slot: null,
   sessionEmail: null,
   activeOrder: null,
+  activeCdk: null,
   orderPollTimer: null,
   slotPollTimer: null,
   extConnected: false,
@@ -541,7 +542,7 @@ async function maybeAutoSyncCardRetry(order) {
     if (pushed?.ok) {
       const res = await api(`/api/public/orders/${encodeURIComponent(order.orderNo)}/retry-card`, {
         method: 'POST',
-        body: JSON.stringify({ slotId: rs.id })
+        body: JSON.stringify({ slotId: rs.id, cdk: state.activeCdk || '' })
       });
       if (res?.order) {
         state.activeOrder = res.order;
@@ -554,8 +555,14 @@ async function maybeAutoSyncCardRetry(order) {
   }
 }
 
+function orderLookupUrl(orderNo) {
+  const cdk = state.activeCdk ? `&cdk=${encodeURIComponent(state.activeCdk)}` : '';
+  return `/api/public/orders/lookup?q=${encodeURIComponent(orderNo)}${cdk}`;
+}
+
 function showLiveOrder(order) {
   stopSlotPolling();
+  if (order?.cdkCode && !order.redacted) state.activeCdk = order.cdkCode;
   state.activeOrder = order;
   setStep(3);
   $('live-order-box').innerHTML = renderOrderCard(order);
@@ -571,7 +578,7 @@ function startOrderPolling(orderNo) {
   stopOrderPolling();
   state.orderPollTimer = setInterval(async () => {
     try {
-      const res = await api(`/api/public/orders/lookup?q=${encodeURIComponent(orderNo)}`);
+      const res = await api(orderLookupUrl(orderNo));
       state.activeOrder = res.order;
       $('live-order-box').innerHTML = renderOrderCard(res.order);
       maybeAutoSyncCardRetry(res.order);
@@ -666,7 +673,7 @@ $('btn-submit-redeem').addEventListener('click', handleSubmitRedeem);
 $('btn-refresh-order').addEventListener('click', async () => {
   if (!state.activeOrder) return;
   try {
-    const res = await api(`/api/public/orders/lookup?q=${encodeURIComponent(state.activeOrder.orderNo)}`);
+    const res = await api(orderLookupUrl(state.activeOrder.orderNo));
     showLiveOrder(res.order);
     toast('已刷新最新状态', 'ok');
   } catch (err) {
@@ -680,6 +687,7 @@ $('btn-new-redeem').addEventListener('click', () => {
   state.slot = null;
   state.sessionEmail = null;
   state.activeOrder = null;
+  state.activeCdk = null;
   $('cdk-input').value = '';
   $('verified-box').classList.add('hidden');
   setStep(1);

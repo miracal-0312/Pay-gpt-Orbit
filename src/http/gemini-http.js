@@ -100,15 +100,18 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
     app.get('/api/public/orders/lookup', handle(async (req, res) => {
         await ensureStoreReady();
         const q = req.query.q || req.query.orderNo || req.query.cdk || '';
-        const result = await geminiService.lookupOrder(q);
+        const result = await geminiService.lookupOrder(q, { cdk: req.query.cdk || '' });
         if (!result.ok) return res.status(result.error === 'NOT_FOUND' ? 404 : 400).json(result);
         return res.json(result);
     }));
 
     app.post('/api/public/orders/:orderNo/retry-card', handle(async (req, res) => {
         await ensureStoreReady();
-        const result = await geminiService.continueCardRetry(req.params.orderNo);
-        if (!result.ok) return res.status(400).json(result);
+        const result = await geminiService.continueCardRetry(req.params.orderNo, { cdk: req.body?.cdk || req.body?.cdkCode || '' });
+        if (!result.ok) {
+            const status = result.error === 'ORDER_NOT_FOUND' ? 404 : result.error === 'RETRY_IN_PROGRESS' ? 409 : 400;
+            return res.status(status).json(result);
+        }
         return res.json(result);
     }));
 

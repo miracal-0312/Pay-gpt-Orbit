@@ -133,6 +133,19 @@ function classifyUpstreamOrder(upstreamOrder) {
     };
 }
 
+function maskMiddle(value, head, tail) {
+    const text = String(value || '');
+    if (text.length <= head + tail) return text ? '*'.repeat(text.length) : '';
+    return `${text.slice(0, head)}${'*'.repeat(Math.min(8, text.length - head - tail))}${text.slice(-tail)}`;
+}
+
+function maskEmail(email) {
+    const text = String(email || '');
+    const at = text.indexOf('@');
+    if (at < 1) return text ? '***' : '';
+    return `${text.slice(0, 1)}***${text.slice(at)}`;
+}
+
 function generateOrderNo() {
     const now = new Date();
     const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
@@ -242,6 +255,25 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
             createdAt: order.createdAt,
             updatedAt: order.updatedAt,
             finishedAt: order.finishedAt
+        };
+    }
+
+    function cdkMatches(order, cdk) {
+        const expected = Buffer.from(String(order?.cdkCode || '').trim().toUpperCase());
+        const given = Buffer.from(String(cdk || '').trim().toUpperCase());
+        return expected.length > 0 && expected.length === given.length && crypto.timingSafeEqual(expected, given);
+    }
+
+    function redactedOrderView(order) {
+        const view = publicOrderView(order);
+        return {
+            ...view,
+            cdkCode: maskMiddle(view.cdkCode, 4, 4),
+            email: maskEmail(view.email),
+            retrySlot: null,
+            events: [],
+            logs: [],
+            redacted: true
         };
     }
 
@@ -799,29 +831,40 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
         return updated;
     }
 
-    async function continueCardRetry(orderNo) {
-        const order = await store.getGeminiOrderByNo(orderNo);
-        if (!order) return { ok: false, error: 'ORDER_NOT_FOUND', message: '订单不存在' };
-        if (!order.retryWaiting || !order.retrySlotId || !order.retrySlotToken) {
-            return { ok: true, order: publicOrderView(order) };
+    async function continueCardRetry(orderNo, { cdk = '' } = {}) {
+        const key = String(orderNo || '');
+        // Share the per-order lock with syncOrderStatus so concurrent clicks or polls
+        // can never allocate, fund, or submit a second card for the same retry.
+        if (syncingOrders.has(key)) {
+            return { ok: false, error: 'RETRY_IN_PROGRESS', message: '换卡重试正在处理中，请稍后刷新订单状态' };
         }
-        const statusRes = await upstream.getSessionStatus({
-            sessionId: order.retrySlotId,
-            sessionToken: order.retrySlotToken
-        });
-        const session = statusRes.ok ? (statusRes.data?.session || statusRes.session || {}) : {};
-        if (!session.hasSession && !session.email) {
-            return { ok: false, error: 'RETRY_SESSION_NOT_READY', message: '重试会话尚未收到账号授权，请先点击扩展推送' };
+        syncingOrders.add(key);
+        try {
+            const order = await store.getGeminiOrderByNo(key);
+            if (!order || !cdkMatches(order, cdk)) return { ok: false, error: 'ORDER_NOT_FOUND', message: '订单不存在' };
+            if (!order.retryWaiting || !order.retrySlotId || !order.retrySlotToken) {
+                return { ok: true, order: publicOrderView(order) };
+            }
+            const statusRes = await upstream.getSessionStatus({
+                sessionId: order.retrySlotId,
+                sessionToken: order.retrySlotToken
+            });
+            const session = statusRes.ok ? (statusRes.data?.session || statusRes.session || {}) : {};
+            if (!session.hasSession && !session.email) {
+                return { ok: false, error: 'RETRY_SESSION_NOT_READY', message: '重试会话尚未收到账号授权，请先点击扩展推送' };
+            }
+            const cfg = await store.getGeminiConfig();
+            const updated = await executeRetryWithSlot(order, {
+                cfg,
+                nextRetry: Number(order.retryCount || 1),
+                triedCardIds: order.triedCardIds || [],
+                sessionId: order.retrySlotId,
+                sessionToken: order.retrySlotToken
+            });
+            return { ok: true, order: publicOrderView(updated) };
+        } finally {
+            syncingOrders.delete(key);
         }
-        const cfg = await store.getGeminiConfig();
-        const updated = await executeRetryWithSlot(order, {
-            cfg,
-            nextRetry: Number(order.retryCount || 1),
-            triedCardIds: order.triedCardIds || [],
-            sessionId: order.retrySlotId,
-            sessionToken: order.retrySlotToken
-        });
-        return { ok: true, order: publicOrderView(updated) };
     }
 
     async function syncOrderStatus(orderNo) {
@@ -928,17 +971,25 @@ function createGeminiRedeemService({ store, upstream, cardBridge, notify = async
         }
     }
 
-    async function lookupOrder(query) {
+    // Order numbers are short and partly predictable, so they only unlock a redacted view.
+    // The full view (email, CDK, retry session token, logs) requires proof of the CDK.
+    async function lookupOrder(query, { cdk = '' } = {}) {
         const key = String(query || '').trim();
         if (!key) return { ok: false, error: 'QUERY_EMPTY', message: '请输入订单号或 CDK 兑换码' };
         let order = await store.getGeminiOrderByNo(key);
-        if (!order) order = await store.getLatestGeminiOrderByCdk(key);
+        let authorized = false;
+        if (order) {
+            authorized = cdkMatches(order, cdk);
+        } else {
+            order = await store.getLatestGeminiOrderByCdk(key);
+            authorized = Boolean(order) && cdkMatches(order, key);
+        }
         if (!order) return { ok: false, error: 'NOT_FOUND', message: '未找到对应的 Gemini 订单记录' };
         if (['PENDING', 'RUNNING'].includes(order.status) && !order.retryWaiting) {
             const refreshed = await syncOrderStatus(order.orderNo).catch(() => order);
             if (refreshed) order = refreshed;
         }
-        return { ok: true, order: publicOrderView(order) };
+        return { ok: true, order: authorized ? publicOrderView(order) : redactedOrderView(order) };
     }
 
     async function cancelOrder(orderNo) {
