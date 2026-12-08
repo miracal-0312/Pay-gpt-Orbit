@@ -74,8 +74,33 @@
         filter();
     }
 
+    // Theme switcher (auto / light / dark)
+    const themeModes = ['auto', 'light', 'dark'];
+    const themeLabels = { auto: '主题：自动', light: '主题：浅色', dark: '主题：深色' };
+    const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+    const themeBtn = document.getElementById('adminThemeToggle');
+    function applyTheme(mode) {
+        const safe = themeModes.includes(mode) ? mode : 'auto';
+        const resolved = safe === 'auto' ? (darkMq.matches ? 'dark' : 'light') : safe;
+        document.documentElement.dataset.theme = resolved;
+        if (themeBtn) themeBtn.textContent = themeLabels[safe];
+    }
+    darkMq.addEventListener?.('change', () => {
+        if ((localStorage.getItem('orbit_admin_theme') || 'auto') === 'auto') applyTheme('auto');
+    });
+    if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+            const cur = localStorage.getItem('orbit_admin_theme') || 'auto';
+            const next = themeModes[(themeModes.indexOf(cur) + 1) % themeModes.length];
+            localStorage.setItem('orbit_admin_theme', next);
+            applyTheme(next);
+        });
+    }
+    applyTheme(localStorage.getItem('orbit_admin_theme') || 'auto');
+
     for (const id of ['runtimeLogs', 'diagnosticLog', 'diagTraceLog', 'cardTransactions', 'products', 'loginLogs']) {
         const output = document.getElementById(id);
+        if (!output) continue;
         output.tabIndex = 0;
         const tools = document.createElement('div'); tools.className = 'log-tools';
         const caption = document.createElement('span'); caption.textContent = 'OUTPUT / 日志与结果';

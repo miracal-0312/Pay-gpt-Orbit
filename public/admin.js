@@ -475,9 +475,21 @@ async function applyCard() {
     notice(state.textContent, 'success');
     return result;
 }
+const GEMINI_FALLBACK_PLANS = [
+    { type: 'gemini_pro', name: 'Google AI Pro (Gemini)' },
+    { type: 'gemini_ultra_5x', name: 'Google AI Ultra 5X (Gemini)' },
+    { type: 'gemini_ultra_20x', name: 'Google AI Ultra 20X (Gemini)' }
+];
 async function loadCdkPlans() {
-    const data = await request('/api/admin/cdks/plans');
-    const plans = Array.isArray(data.plans) ? data.plans : [];
+    let gptPlans = [], geminiPlans = GEMINI_FALLBACK_PLANS;
+    try {
+        const data = await request('/api/admin/cdks/plans');
+        gptPlans = Array.isArray(data.plans) ? data.plans : [];
+        if (Array.isArray(data.gemini_plans) && data.gemini_plans.length) geminiPlans = data.gemini_plans;
+    } catch (error) {
+        notice(`ChatGPT 卡台套餐目录读取失败（Gemini 套餐仍可用）：${error.message}`, 'error');
+    }
+    const plans = [...gptPlans, ...geminiPlans];
     cdkPlans = Object.fromEntries(plans.map(plan => [plan.type, plan.name]));
     const current = $('planType').value;
     $('planType').innerHTML = plans.length
@@ -623,6 +635,7 @@ async function loadLoginLogs() {
 async function loadSelected() {
     if (selected === 'overview') await loadOverview();
     if (selected === 'orbitcard' || (selected === 'diagnostics' && ['api','payment'].includes(selectedDiagnostic) && !savedBaseUrl)) await loadApi();
+    if (selected === 'gemini' && typeof window.loadGeminiAdmin === 'function') await window.loadGeminiAdmin();
     if (selected === 'cards') await loadCards();
     if (selected === 'diagnostics') {
         if (selectedDiagnostic === 'runtime') await loadLogs();

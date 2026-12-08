@@ -186,7 +186,30 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
             return query(`SELECT * FROM orbitcard_card_fundings WHERE scope=?${pending ? " AND state IN ('prepared','submitting','pending','unknown')" : ''}
                 ORDER BY updated_at ${pending ? 'ASC' : 'DESC'} LIMIT 100`, [scope]);
         }
-        return { confirmRetirement, syncCards, listCards, disableExhaustedCards, setCardAvailability, saveAuthorizations, reserveCard, pendingIssue, listPendingIssues, createManualIssue, replacementForCard, updateIssue, completeIssue, listIssues, issueForJob,
+        async function reserveCardForExternal(cardId, jobKey, planType, excludeCardIds = []) {
+            if (!jobKey || typeof jobKey !== 'string' || jobKey.length > 64) {
+                throw new CardPreparationError('外部任务标识无效');
+            }
+            const excluded = new Set((Array.isArray(excludeCardIds) ? excludeCardIds : []).map(Number).filter(Number.isFinite));
+            if (excluded.has(Number(cardId))) return null;
+            return transaction(async tx => {
+                const opts = { connection: tx };
+                const [card] = await runQuery('SELECT * FROM orbitcard_managed_cards WHERE scope=? AND card_id=? FOR UPDATE', [scope, cardId], opts);
+                const [existingUse] = await runQuery('SELECT * FROM orbitcard_card_uses WHERE job_key=? FOR UPDATE', [jobKey], opts);
+                if (existingUse) {
+                    if (existingUse.state === 'reserved' && Number(existingUse.card_id) === Number(cardId) && card?.active_job === jobKey) {
+                        return card.provider_status === 'ACTIVE' && poolPolicy.eligible(card) ? card : null;
+                    }
+                    throw new CardPreparationError('本任务已绑定卡片，不允许重复占卡');
+                }
+                if (!card || card.active_job || card.provider_status !== 'ACTIVE' || !poolPolicy.eligible(card)) return null;
+                await runExecute("INSERT INTO orbitcard_card_uses (job_key,scope,card_id,plan_type,state) VALUES (?,?,?,?,'reserved')",
+                    [jobKey, scope, cardId, String(planType || 'gemini').slice(0, 64)], opts);
+                await runExecute('UPDATE orbitcard_managed_cards SET active_job=? WHERE scope=? AND card_id=?', [jobKey, scope, cardId], opts);
+                return { ...card, active_job: jobKey };
+            });
+        }
+        return { confirmRetirement, syncCards, listCards, disableExhaustedCards, setCardAvailability, saveAuthorizations, reserveCard, reserveCardForExternal, pendingIssue, listPendingIssues, createManualIssue, replacementForCard, updateIssue, completeIssue, listIssues, issueForJob,
             fundingForJob, createFunding, updateFunding, deferFunding, listFundings };
     }
 
@@ -248,5 +271,39 @@ module.exports = function createCardStore({ runQuery, runExecute, withTransactio
         const rows = await runQuery('SELECT * FROM orbitcard_card_fundings WHERE job_key=? LIMIT 1', [jobKey]);
         return rows[0] || null;
     }
-    return { cardMethods: methods, withCardAllocationLock, settleCardUse, getCardIssueForTask, getCardFundingForTask };
+    async function settleExternalCardUse(jobKey, { outcome = 'released', clientOrderNo = null, orderId = null, source = 'gemini', proof = {}, disableCard = false, disableCode = 'gemini_card_failed', disableReason = '' } = {}, options = {}) {
+        const runInTx = async opts => {
+            const [initial] = await runQuery('SELECT * FROM orbitcard_card_uses WHERE job_key=?', [jobKey], opts);
+            if (!initial) return { settled: false };
+            const [card] = await runQuery('SELECT * FROM orbitcard_managed_cards WHERE scope=? AND card_id=? FOR UPDATE', [initial.scope, initial.card_id], opts);
+            const [current] = await runQuery('SELECT * FROM orbitcard_card_uses WHERE job_key=? FOR UPDATE', [jobKey], opts);
+            if (!current || current.state !== 'reserved') return { settled: false, state: current?.state || null };
+            const nextState = outcome === 'success' ? 'consumed' : 'released';
+            if (nextState === 'consumed') {
+                await usage.recordExternalSuccess({
+                    scope: current.scope,
+                    cardId: current.card_id,
+                    clientOrderNo: clientOrderNo || jobKey,
+                    orderId: orderId || null,
+                    source,
+                    proof
+                }, opts);
+            } else if (disableCard && card && !card.disabled_at) {
+                await runExecute(`UPDATE orbitcard_managed_cards SET disabled_at=UTC_TIMESTAMP(3),
+                    disabled_code=?, disabled_reason=?, disabled_job_key=?
+                    WHERE scope=? AND card_id=? AND disabled_at IS NULL`,
+                [String(disableCode || 'gemini_card_failed').slice(0, 128),
+                    String(disableReason || 'Gemini 绑卡支付出现卡片相关失败，已自动停用').slice(0, 255),
+                    String(jobKey).slice(0, 128), current.scope, current.card_id], opts);
+            }
+            await runExecute('UPDATE orbitcard_card_uses SET state=? WHERE job_key=?', [nextState, jobKey], opts);
+            await runExecute('UPDATE orbitcard_managed_cards SET active_job=NULL WHERE scope=? AND card_id=? AND active_job=?',
+                [current.scope, current.card_id, jobKey], opts);
+            return { settled: true, state: nextState, cardId: Number(current.card_id) };
+        };
+        if (options?.connection) return runInTx(options);
+        return withTransaction(connection => runInTx({ connection }));
+    }
+
+    return { cardMethods: methods, withCardAllocationLock, settleCardUse, settleExternalCardUse, getCardIssueForTask, getCardFundingForTask };
 };

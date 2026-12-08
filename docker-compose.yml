@@ -24,7 +24,9 @@ services:
       retries: 20
       start_period: 30s
   app:
-    build: .
+    build: 
+      context: .
+      network: host
     container_name: ${APP_CONTAINER_NAME:-kc-gpt-pay2-app}
     restart: unless-stopped
     init: true
@@ -33,7 +35,7 @@ services:
       mysql:
         condition: service_healthy
     ports:
-      - "${PORT:-3000}:3000"
+      - "127.0.0.1:${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -72,6 +74,9 @@ services:
       CDK_REDEMPTION_WEBHOOK_URL: ${CDK_REDEMPTION_WEBHOOK_URL:-}
       CDK_REDEMPTION_SOURCE: ${CDK_REDEMPTION_SOURCE:-pay-gpt-orbit}
       CDK_REDEMPTION_WEBHOOK_SECRET: ${CDK_REDEMPTION_WEBHOOK_SECRET:-}
+      GEMINI_UPSTREAM_URL: ${GEMINI_UPSTREAM_URL:-https://gemini.vpss.eu.cc}
+      GEMINI_UPSTREAM_API_KEY: ${GEMINI_UPSTREAM_API_KEY:-}
+      GEMINI_HOSTS: ${GEMINI_HOSTS:-gemini.yzwai.cc}
     volumes:
       - ${APP_DATA_DIR:-./data}:/app/data
       - ${APP_LOG_DIR:-/var/log/pay-gpt-orbit}:/var/log/pay-gpt-orbit

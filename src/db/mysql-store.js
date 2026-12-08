@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const core = require('./mysql-core');
-const { normalizePlanType, planLabel } = require('../config/plan-registry');
+const { normalizeCdkPlanType, planLabel } = require('../config/plan-registry');
 const { summary } = require('../orbitcard/orbitcard-client');
 const { projectBusinessOrder } = require('../payments/order-business-status');
 const { runQuery, runExecute, withTransaction, ensureColumn } = core;
@@ -156,8 +156,10 @@ function mapCdkRow(row) {
     const manualResult = (!row.task_local_released_at && ['success', 'failed'].includes(row.task_manual_result) && row.task_manual_result)
         || (['success', 'failed'].includes(row.admin_manual_result) && row.admin_manual_result) || null;
     const redeemed = Boolean(row.manual_redeemed_at) || row.manual_state === 'success'
+        || row.gemini_order_status === 'SUCCESS'
         || (!row.task_local_released_at && row.task_status === 'success' && (row.orbitcard_state === 'success' || !row.orbitcard_state));
-    const occupied = Boolean(row.used_at) || (!row.task_local_released_at && (['running', 'manual'].includes(row.task_status)
+    const occupied = Boolean(row.used_at) || ['PENDING', 'RUNNING'].includes(row.gemini_order_status)
+        || (!row.task_local_released_at && (['running', 'manual'].includes(row.task_status)
         || ['preparing', 'prepared', 'funding_waiting', 'funding_review', 'balance_blocked', 'support_locked'].includes(row.orbitcard_state)));
     return { code: row.cdk_code, plan_type: row.plan_type, plan_label: planLabel(row.plan_type),
         type: row.type, shipped: Boolean(row.shipped_at), created_at: row.created_at, jobKey: row.job_key,
@@ -173,7 +175,8 @@ function mapCdkRow(row) {
 const CDK_LIST_SELECT = `SELECT c.*, t.job_key, t.status AS task_status, t.orbitcard_state, t.orbitcard_client_order_no,
         t.manual_local_released_at AS task_local_released_at, t.manual_result AS task_manual_result,
         (SELECT m.manual_result FROM orbitcard_admin_orders m WHERE m.cdk_code = c.cdk_code AND m.manual_local_released_at IS NULL ORDER BY m.created_at DESC LIMIT 1) AS admin_manual_result,
-        (SELECT m.state FROM orbitcard_admin_orders m WHERE m.cdk_code = c.cdk_code AND m.manual_local_released_at IS NULL ORDER BY m.created_at DESC LIMIT 1) AS manual_state
+        (SELECT m.state FROM orbitcard_admin_orders m WHERE m.cdk_code = c.cdk_code AND m.manual_local_released_at IS NULL ORDER BY m.created_at DESC LIMIT 1) AS manual_state,
+        (SELECT g.status FROM gemini_orders g WHERE g.cdk_code = c.cdk_code ORDER BY g.id DESC LIMIT 1) AS gemini_order_status
     FROM cdk_codes c LEFT JOIN task_logs t ON t.id = (SELECT MAX(id) FROM task_logs WHERE cdk_code = c.cdk_code)
     WHERE c.is_active = 1`;
 
@@ -200,7 +203,7 @@ async function listCdksExportPage(planType = '', beforeId = null) {
 
 async function insertCdks(cdks, options = {}) {
     if (options.type && options.type !== '自助') throw new Error('只支持 Orbitcard 自助 CDK');
-    const planType = normalizePlanType(options.plan_type || 'plus', { allowLegacy: false });
+    const planType = normalizeCdkPlanType(options.plan_type || 'plus', { allowLegacy: false });
     const values = [...new Set(cdks.map(value => String(value).trim()).filter(Boolean))];
     if (values.length > 1000 || values.some(value => !/^[a-zA-Z0-9_-]{4,32}$/.test(value))) throw new Error('卡密须为 4-32 位字母、数字、下划线或连字符，单次最多 1000 个');
     let insertedCount = 0;
@@ -236,7 +239,8 @@ async function deleteCdk(cdk) {
         if (!code) return;
         const tasks = await runQuery('SELECT job_key FROM task_logs WHERE cdk_code = ? LIMIT 1', [String(cdk)], options);
         const manualOrders = await runQuery('SELECT request_id FROM orbitcard_admin_orders WHERE cdk_code = ? LIMIT 1', [String(cdk)], options);
-        if (code.shipped_at || code.used_at || tasks.length || manualOrders.length) throw new Error('已出库或有使用记录的 CDK 不允许删除');
+        const geminiOrders = await runQuery('SELECT order_no FROM gemini_orders WHERE cdk_code = ? LIMIT 1', [String(cdk)], options);
+        if (code.shipped_at || code.used_at || tasks.length || manualOrders.length || geminiOrders.length) throw new Error('已出库或有使用记录的 CDK 不允许删除');
         await runExecute('DELETE FROM cdk_codes WHERE cdk_code = ? AND shipped_at IS NULL AND used_at IS NULL', [String(cdk)], options);
     });
 }
@@ -324,7 +328,20 @@ const orderManualControl = require('../payments/order-manual-control')({ runQuer
 const updateOrderStatus = require('../payments/order-status-service')(orderManualControl);
 const emailConfig = require('../integrations/email-config')({ getConfigValues: core.getConfigValues, saveConfigValues: core.saveConfigValues });
 const emailNotifications = require('./email-notification-store')({ runQuery, runExecute, withTransaction });
-module.exports = { ...core, ...cardStore, ...orbitcardCdkStore, ...manualStore, ...paymentAutomation, ...emailConfig, ...emailNotifications, ...orderManualControl, acquirePaymentLock, ensureReady, createTaskLog, getTaskStatus,
+const geminiConfig = require('../gemini/gemini-config')({
+    getConfigValues: core.getConfigValues,
+    saveConfigValues: core.saveConfigValues,
+    encryptConfigSecret: core.encryptConfigSecret,
+    decryptConfigSecret: core.decryptConfigSecret
+});
+const geminiStore = require('./gemini-store')({
+    runQuery,
+    runExecute,
+    withTransaction,
+    settleExternalCardUse: cardStore.settleExternalCardUse,
+    enqueueRedemption: redemptionWebhook.enqueue
+});
+module.exports = { ...core, ...cardStore, ...orbitcardCdkStore, ...manualStore, ...paymentAutomation, ...emailConfig, ...emailNotifications, ...geminiConfig, ...geminiStore, ...orderManualControl, acquirePaymentLock, ensureReady, createTaskLog, getTaskStatus,
     updateCdkStatus, updateOrderStatus,
     deliverRedemptionNotifications: redemptionWebhook.deliverPending,
     getRunningTaskByCdk, verifyCdkDetails, getCdkRedemptionStatus, listCdks, listCdksExportPage, insertCdks, markCdksShipped, deleteCdk,

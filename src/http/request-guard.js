@@ -43,7 +43,7 @@ function createRequestGuard({ env = process.env, now = Date.now } = {}) {
         globalTokens = Math.min(total, globalTokens + Math.max(0, time - globalAt) / 60000 * total);
         globalAt = time;
         const write = !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
-            && !['/api/cdk/status', '/api/cdk/orbitcard/status', '/api/verify-cdk'].includes(path);
+            && !['/api/cdk/status', '/api/cdk/orbitcard/status', '/api/verify-cdk', '/api/public/cdk/verify'].includes(path);
         const wait = Math.max((1 - entry.tokens) / perIp, (1 - globalTokens) / total,
             write ? (1 - entry.writes) / writesPerIp : 0);
         if (wait > 0) return reject(res, 429, '请求过于频繁，请稍后再试', Math.max(1, Math.ceil(wait * 60)));

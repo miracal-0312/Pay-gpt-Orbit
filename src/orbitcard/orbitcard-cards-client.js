@@ -233,5 +233,85 @@ function issueResult(data) {
         retryAfterMs: Number.isFinite(Number(source.retry_after_seconds)) ? Math.max(0, Number(source.retry_after_seconds) * 1000) : 0 };
 }
 
-module.exports = { normalizeCard, positiveId, listCards, cardDetail, cardDetails, cardDetailsInBatches, normalizeProducts, products,
+function extractSensitiveFields(row = {}) {
+    const wrapped = row?.data && typeof row.data === 'object' && !Array.isArray(row.data) ? row.data : row;
+    const source = wrapped?.card && typeof wrapped.card === 'object' && !Array.isArray(wrapped.card)
+        ? { ...wrapped, ...wrapped.card }
+        : (wrapped || {});
+    const numberCandidates = [
+        source.card_number, source.cardNumber, source.pan, source.card_pan, source.number, source.full_card_number
+    ];
+    let number = '';
+    for (const candidate of numberCandidates) {
+        const digits = String(candidate || '').replace(/\D/g, '');
+        if (digits.length >= 13 && digits.length <= 19) { number = digits; break; }
+    }
+    const cvvCandidates = [
+        source.cvv, source.cvc, source.cvv2, source.security_code, source.securityCode, source.card_cvv
+    ];
+    let cvv = '';
+    for (const candidate of cvvCandidates) {
+        const digits = String(candidate || '').replace(/\D/g, '');
+        if (digits.length >= 3 && digits.length <= 4) { cvv = digits; break; }
+    }
+    let exp = '';
+    const monthRaw = source.expiry_month ?? source.exp_month ?? source.expire_month ?? source.expiration_month ?? source.expMonth ?? source.month;
+    const yearRaw = source.expiry_year ?? source.exp_year ?? source.expire_year ?? source.expiration_year ?? source.expYear ?? source.year;
+    if (monthRaw != null && yearRaw != null && String(monthRaw).trim() && String(yearRaw).trim()) {
+        const mm = String(monthRaw).replace(/\D/g, '').padStart(2, '0').slice(-2);
+        const yy = String(yearRaw).replace(/\D/g, '').slice(-2);
+        if (/^(?:0[1-9]|1[0-2])$/.test(mm) && /^\d{2}$/.test(yy)) exp = `${mm}/${yy}`;
+    }
+    if (!exp) {
+        const expCandidates = [
+            source.expiry, source.exp, source.expire_date, source.expiration_date, source.expiry_date, source.valid_thru, source.expDate
+        ];
+        for (const candidate of expCandidates) {
+            const text = String(candidate || '').trim();
+            if (!text) continue;
+            const m1 = text.match(/^(\d{1,2})\s*[\/\-]\s*(\d{2,4})$/);
+            if (m1) {
+                const mm = m1[1].padStart(2, '0');
+                const yy = m1[2].slice(-2);
+                if (/^(?:0[1-9]|1[0-2])$/.test(mm)) { exp = `${mm}/${yy}`; break; }
+            }
+            const m2 = text.match(/^(\d{4})\s*[\/\-]\s*(\d{1,2})$/);
+            if (m2) {
+                const mm = m2[2].padStart(2, '0');
+                const yy = m2[1].slice(-2);
+                if (/^(?:0[1-9]|1[0-2])$/.test(mm)) { exp = `${mm}/${yy}`; break; }
+            }
+        }
+    }
+    const holder = String(source.cardholder_name || source.cardholderName || source.holder_name || source.holder || source.name_on_card || '').trim();
+    const billing = source.billing_address && typeof source.billing_address === 'object' ? source.billing_address
+        : source.billingAddress && typeof source.billingAddress === 'object' ? source.billingAddress
+        : source.address && typeof source.address === 'object' ? source.address : null;
+    return { number, exp, cvv, holder, billing };
+}
+
+// Transient in-memory sensitive read used exclusively for Gemini upstream checkout.
+// Returned PAN/CVV must NEVER be written to MySQL, files, or logs.
+async function cardDetailSensitive(cfg, cardId) {
+    const id = positiveId(cardId);
+    if (!id) throw new CardPreparationError('无效的平台卡 ID');
+    const result = await api.request(cfg, 'cardDetail', { card_id: id, reveal_sensitive: true });
+    if (!result.success) throw requestFailure(result, '卡片敏感信息读取失败，请确认 API Key 已开通 cards:sensitive 权限');
+    const { card, failed } = detailItem(result.data || {});
+    if (failed) throw new CardDataError('卡片敏感详情查询失败，无法使用该卡付款');
+    if (card.card_id && card.card_id !== id) throw new CardDataError('卡片详情归属不一致');
+    if (!card.provider_status) throw new CardDataError('卡片详情缺少状态');
+    const sensitive = extractSensitiveFields(result.data || {});
+    if (!sensitive.number || !sensitive.exp || !sensitive.cvv) {
+        throw new CardDataError('卡台未返回完整明文卡号/有效期/CVV，请检查 cards:sensitive 权限');
+    }
+    return {
+        ...card,
+        card_id: id,
+        last4: card.last4 || sensitive.number.slice(-4),
+        sensitive
+    };
+}
+
+module.exports = { normalizeCard, positiveId, listCards, cardDetail, cardDetailSensitive, cardDetails, cardDetailsInBatches, normalizeProducts, products,
     chooseOpeningProduct, createCardBody, issueResult };

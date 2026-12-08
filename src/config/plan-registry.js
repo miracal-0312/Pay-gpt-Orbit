@@ -13,6 +13,8 @@ const BUILTIN_PLANS = Object.freeze([
     Object.freeze({ type: 'credits2500', providerType: 'gpt-credits-2500', label: 'ChatGPT 点数 2500', shortLabel: '点数 2500', category: 'credits', badge: 'CREDITS' })
 ]);
 
+const { GEMINI_PLANS, GEMINI_PLAN_TYPES, isGeminiPlanType, geminiPlanByType } = require('../gemini/gemini-plans');
+
 const PLAN_TYPES = Object.freeze(BUILTIN_PLANS.map(plan => plan.type));
 const PROVIDER_PLANS = Object.freeze(Object.fromEntries(BUILTIN_PLANS.map(plan => [plan.type, plan.providerType])));
 const PROVIDER_TO_PLAN = Object.freeze(Object.fromEntries(BUILTIN_PLANS.map(plan => [plan.providerType, plan.type])));
@@ -79,12 +81,25 @@ function providerPlanType(value) {
     return Object.hasOwn(PROVIDER_PLANS, plan) ? PROVIDER_PLANS[plan] : plan;
 }
 
+function isSupportedCdkPlanType(value, options = {}) {
+    if (isGeminiPlanType(value)) return true;
+    return isSupportedPlanType(value, options);
+}
+
+function normalizeCdkPlanType(value, options = {}) {
+    const type = String(value || '').trim().toLowerCase();
+    if (isGeminiPlanType(type)) return type;
+    return normalizePlanType(type, options);
+}
+
 function planLabel(value, fallbackName = '') {
     const raw = String(value || '').trim();
     if (!raw) return '';
     const lower = raw.toLowerCase();
     if (Object.hasOwn(PLAN_LABELS, lower)) return PLAN_LABELS[lower];
     if (Object.hasOwn(PROVIDER_TO_PLAN, lower)) return PLAN_LABELS[PROVIDER_TO_PLAN[lower]];
+    const gemini = geminiPlanByType(raw);
+    if (gemini) return gemini.label;
     const fallback = String(fallbackName || '').trim();
     return (fallback || raw).slice(0, 128);
 }
@@ -127,12 +142,18 @@ function listSupportedCatalogPlans(plans = []) {
 
 module.exports = {
     BUILTIN_PLANS,
+    GEMINI_PLANS,
+    GEMINI_PLAN_TYPES,
     PLAN_TYPES,
     PLAN_LABELS,
     PLAN_SHORT_LABELS,
     LEGACY_PLAN_ALIASES,
     PROVIDER_PLANS,
     PROVIDER_TO_PLAN,
+    isGeminiPlanType,
+    geminiPlanByType,
+    isSupportedCdkPlanType,
+    normalizeCdkPlanType,
     isDynamicGptPlanType,
     isSupportedCatalogPlan,
     isSupportedPlanType,

@@ -7,6 +7,7 @@ const { cdkLockKey } = require('./payment-execution-lock');
 const { PaymentQueueFullError, queueFeedback } = require('./payment-waiting-queue');
 const { retryableTask } = require('./payment-retry-policy');
 const { projectBusinessOrder } = require('./order-business-status');
+const { isGeminiPlanType } = require('../config/plan-registry');
 
 // The only redemption entry point. Reservation is acquired before any remote create.
 module.exports = function createActivationHandler({ store, ensureStoreReady, activeJobs, runWorker, log, waitingQueue, broadcast = () => {}, isDraining = () => false }) {
@@ -44,6 +45,7 @@ module.exports = function createActivationHandler({ store, ensureStoreReady, act
                         : existing.message || '已恢复原订单，请查询充值结果' });
             }
             if (!code || (code.used_at && !resumingRetry) || code.type !== '自助') return res.status(403).json({ success: false, message: 'CDK 无效、已使用或不支持此类型' });
+            if (isGeminiPlanType(code.plan_type)) return res.status(400).json({ success: false, message: '此卡密为 Gemini 套餐，请前往 gemini.yzwai.cc 兑换' });
             let session;
             try { session = parseSession(req.body?.session || req.body?.token); }
             catch (error) { return res.status(400).json({ success: false, message: error.message }); }

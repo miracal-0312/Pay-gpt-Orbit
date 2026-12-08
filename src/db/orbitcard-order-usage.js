@@ -64,6 +64,43 @@ module.exports = function createOrderUsage({ runQuery, runExecute }) {
         }
         return true;
     }
-    return { recordSuccess, disableExhaustedCards };
+    // External protocol (e.g. Gemini upstream) success settlement sharing the same
+    // orbitcard_successful_orders table and MAX_SUCCESSFUL_ORDERS (3) card cap.
+    async function recordExternalSuccess({ scope, cardId, clientOrderNo, orderId = null, source = 'gemini', proof = {} }, options) {
+        if (!options?.connection) throw new CardPreparationError('成功订单计数必须在结算事务中完成');
+        if (!/^[a-f0-9]{64}$/.test(scope) || !Number.isSafeInteger(Number(cardId)) || Number(cardId) < 1
+            || !identity(clientOrderNo) || (orderId != null && !identity(orderId))) {
+            throw new CardPreparationError('外部成功订单缺少有效的订单或卡片身份，不能计数');
+        }
+        const [card] = await runQuery('SELECT * FROM orbitcard_managed_cards WHERE scope=? AND card_id=? FOR UPDATE', [scope, cardId], options);
+        if (!validCount(card)) {
+            throw new CardPreparationError('卡片成功订单计数未初始化，不能结算');
+        }
+        const existing = await runQuery(`SELECT * FROM orbitcard_successful_orders WHERE scope=?
+            AND (client_order_no=? OR (? IS NOT NULL AND order_no=?)) FOR UPDATE`, [scope, clientOrderNo, orderId, orderId], options);
+        if (existing.length) {
+            if (existing.length !== 1 || Number(existing[0].card_id) !== Number(cardId)
+                || existing[0].client_order_no !== clientOrderNo) {
+                throw new CardPreparationError('成功订单已关联其他卡片或订单身份，禁止重复计数');
+            }
+            if (orderId && !existing[0].order_no) {
+                await runExecute('UPDATE orbitcard_successful_orders SET order_no=? WHERE scope=? AND client_order_no=? AND order_no IS NULL',
+                    [orderId, scope, clientOrderNo], options);
+            }
+            return false;
+        }
+        const safeProof = JSON.stringify({ source: String(source || 'gemini').slice(0, 32), ...(proof && typeof proof === 'object' ? proof : {}) }).slice(0, 1024);
+        await runExecute(`INSERT INTO orbitcard_successful_orders (scope,client_order_no,order_no,card_id,result_snapshot)
+            VALUES (?,?,?,?,?)`, [scope, clientOrderNo, orderId, cardId, safeProof], options);
+        const updated = await runExecute(`UPDATE orbitcard_managed_cards SET successful_order_count=successful_order_count+1
+            WHERE scope=? AND card_id=?`, [scope, cardId], options);
+        if (updated.affectedRows !== 1) throw new CardPreparationError('成功订单计数未保存，结算已回滚');
+        if (!card.disabled_at && Number(card.successful_order_count) + 1 >= MAX_SUCCESSFUL_ORDERS) {
+            const disabled = await disableExhaustedCards(scope, { cardId, connection: options.connection });
+            if (disabled !== 1) throw new CardPreparationError('满额卡片停用标记未保存，结算已回滚');
+        }
+        return true;
+    }
+    return { recordSuccess, recordExternalSuccess, disableExhaustedCards };
 };
 module.exports.verifiedSuccess = verifiedSuccess;

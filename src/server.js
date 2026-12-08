@@ -11,7 +11,12 @@ const emailNotifications = require('./integrations/email-notifications')({ store
     mailer: require('./integrations/smtp-mailer').createMailer(), provider: require('./orbitcard/orbitcard-client'),
     audit: entry => runtimeLog.push(entry) });
 const adminAuth = require('./http/admin-auth');
-const { BUILTIN_PLANS, PROVIDER_TO_PLAN, isDynamicGptPlanType, planLabel } = require('./config/plan-registry');
+const { BUILTIN_PLANS, PROVIDER_TO_PLAN, isDynamicGptPlanType, isGeminiPlanType, planLabel } = require('./config/plan-registry');
+const { createGeminiUpstreamClient } = require('./gemini/gemini-upstream-client');
+const { createGeminiFundingService } = require('./gemini/gemini-funding-service');
+const { createGeminiCardBridge } = require('./gemini/gemini-card-bridge');
+const { createGeminiRedeemService } = require('./gemini/gemini-redeem-service');
+const { registerGeminiRoutes, isGeminiHost, GEMINI_PUBLIC_DIR } = require('./http/gemini-http');
 const { projectBusinessOrder } = require('./payments/order-business-status');
 const { buildCustomerGuidance } = require('./payments/customer-error-guide');
 const { notifyTelegramEvent } = require('./integrations/telegram-notify');
@@ -75,6 +80,39 @@ let cardRecoveryAt = 0;
 const { run: runWorker } = require('./payments/payment-service')({ store, cardService, worker: require('./payments/orbitcard-worker'),
     activeJobs, activeChallenges, waitingQueue, audit: entry => runtimeLog.push(entry), broadcast, log, notify });
 
+const geminiUpstream = createGeminiUpstreamClient({
+    getConfig: options => store.getGeminiConfig(options)
+});
+const geminiFundingService = createGeminiFundingService({
+    api: require('./orbitcard/orbitcard-client'),
+    cardsApi: require('./orbitcard/orbitcard-cards-client'),
+    store,
+    audit: entry => runtimeLog.push(entry)
+});
+const geminiCardBridge = createGeminiCardBridge({
+    store,
+    cardsApi: require('./orbitcard/orbitcard-cards-client'),
+    fundingService: geminiFundingService,
+    audit: entry => runtimeLog.push(entry)
+});
+const geminiService = createGeminiRedeemService({
+    store,
+    upstream: geminiUpstream,
+    cardBridge: geminiCardBridge,
+    audit: entry => runtimeLog.push(entry),
+    notify: async (kind, order) => {
+        if (!order) return;
+        await notifyTelegramEvent(store, kind === 'success' ? 'success' : 'failure', {
+            email: order.email || '',
+            cdk: order.cdkCode,
+            jobKey: order.orderNo,
+            message: kind === 'success'
+                ? `Gemini (${order.planType}) 开通成功`
+                : `Gemini (${order.planType}) 失败: ${order.errorMessage || order.stageLabel}`
+        });
+    }
+});
+
 app.disable('x-powered-by');
 app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -88,7 +126,14 @@ app.use((req, res, next) => {
 if (process.env.TRUST_PROXY?.trim()) app.set('trust proxy', process.env.TRUST_PROXY.split(',').map(value => value.trim()).filter(Boolean));
 app.use(createRequestGuard());
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '256kb' }));
-require('./http/admin-http')(app, { store, ensureStoreReady, getTotalActiveJobs: () => waitingQueue.activeCount(), cardService, manualService, emailNotifications });
+// Serve Kawaii Cat Gemini frontend on gemini.yzwai.cc (or /gemini, /redeem) BEFORE Pay-gpt-Orbit's default public/index.html.
+app.get(['/', '/gemini', '/redeem'], (req, res, next) => {
+    if (req.path === '/' && !isGeminiHost(req)) return next();
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.sendFile(require('node:path').join(GEMINI_PUBLIC_DIR, 'index.html'));
+});
+const { authenticateAdmin, requireSecondaryAuth } = require('./http/admin-http')(app, { store, ensureStoreReady, getTotalActiveJobs: () => waitingQueue.activeCount(), cardService, manualService, emailNotifications });
+registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, upstream: geminiUpstream, authenticateAdmin, requireSecondaryAuth });
 
 async function publicPlans() {
     const cfg = typeof store.getGptApiConfig === 'function' ? await store.getGptApiConfig() : {};
@@ -202,6 +247,9 @@ app.post('/api/verify-cdk', async (req, res, next) => {
     try {
         const data = await describeCdk(String(req.body?.cdk || '').trim());
         if (!data) return res.status(404).json({ success: false, message: 'CDK 不存在' });
+        if (isGeminiPlanType(data.plan_type)) {
+            return res.status(400).json({ success: false, message: '此卡密为 Gemini 套餐，请前往 gemini.yzwai.cc 兑换' });
+        }
         res.json({ success: true, data });
     } catch (error) { next(error); }
 });
@@ -209,6 +257,9 @@ app.get('/api/cdk/query', async (req, res, next) => {
     try {
         const data = await describeCdk(String(req.query.cdk || '').trim());
         if (!data) return res.status(404).json({ success: false, message: 'CDK 不存在' });
+        if (isGeminiPlanType(data.plan_type)) {
+            return res.status(400).json({ success: false, message: '此卡密为 Gemini 套餐，请前往 gemini.yzwai.cc 兑换' });
+        }
         res.json({ success: true, data });
     } catch (error) { next(error); }
 });
@@ -237,6 +288,7 @@ async function start() {
         store.deliverRedemptionNotifications().catch(() => log('', '商城核销通知暂不可用，将自动重试', 'redemption_notification_error'));
         recovery.recover().catch(() => log('', '后台查单暂不可用，下次继续', 'recovery_error'));
         manualService.recover().catch(() => log('', '管理员订单查单暂不可用，下次继续', 'manual_recovery_error'));
+        geminiService.recoverActiveOrders().catch(() => log('', 'Gemini 订单状态同步暂不可用，下次继续', 'gemini_recovery_error'));
         if (Date.now() >= cardRecoveryAt) {
             cardRecoveryAt = Date.now() + 60000;
             store.getGptApiConfig().then(async cfg => {
