@@ -1252,7 +1252,9 @@ body {
 .progress-bar-fill.fill-ok { background: #2e9e5b; }
 .notice-bar.notice-mb { margin-bottom: 12px; }
 .notice-bar.notice-bad { border-color: rgba(220, 76, 76, 0.45); background: rgba(220, 76, 76, 0.08); }
+.notice-bar.notice-warn { border-color: rgba(217, 119, 6, 0.45); background: rgba(245, 158, 11, 0.12); }
 .notice-bar.notice-ok { border-color: rgba(46, 158, 91, 0.45); background: rgba(46, 158, 91, 0.09); }
 .notice-tag.tag-bad { background: #dc4c4c; }
+.notice-tag.tag-warn { background: #d97706; }
 .notice-tag.tag-ok { background: #2e9e5b; }
 .ok-link { color: var(--ok); font-weight: 700; }

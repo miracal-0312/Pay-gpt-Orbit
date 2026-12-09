@@ -241,8 +241,8 @@ function renderOrderCard(order) {
       ` : ''}
 
       ${order.status === 'FAILED' ? `
-        <div class="notice-bar notice-mb notice-bad">
-          <span class="notice-tag tag-bad">失败原因</span>
+        <div class="notice-bar notice-mb ${order.errorCode === 'REGION_LOCKED' ? 'notice-warn' : 'notice-bad'}">
+          <span class="notice-tag ${order.errorCode === 'REGION_LOCKED' ? 'tag-warn' : 'tag-bad'}">${order.errorCode === 'REGION_LOCKED' ? `锁区拦截${order.lockedRegion ? ` (${esc(order.lockedRegion)})` : ''}` : '失败原因'}</span>
           <span>${esc((order.errorMessage || order.stageLabel || order.errorCode || '执行异常').replace(/[（(]\s*不退(?:还)?次数\s*[）)]/g, '').trim())}${order.cdkRefunded ? ' · 您的 CDK 已自动释放，可重新提交兑换。' : ''}</span>
         </div>
       ` : ''}

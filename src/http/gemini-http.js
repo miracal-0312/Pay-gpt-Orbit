@@ -171,6 +171,8 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
                 fundingMode: o.fundingMode,
                 fundingKey: o.fundingKey,
                 fundingAmount: o.fundingAmount,
+                paymentAmount: o.paymentAmount ?? o.upstreamSnapshot?.payment_amount ?? null,
+                paymentCurrency: o.paymentCurrency || o.upstreamSnapshot?.payment_currency || null,
                 authMode: o.authMode,
                 triedCardIds: o.triedCardIds
             })),

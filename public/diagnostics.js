@@ -24,6 +24,7 @@ function diagFollow(key, followOrder = false, restartTracking = true) {
     diagPollFailures = 0; diagNextPollAt = 0;
     diagLogRevision = '';
     $('diagTraceId').value = key; diagLogSequence++; diagLogKey = key; diagLogCursor = 0; diagLogLines = []; diagLogChars = 0;
+    if (typeof diagResetTraceEntries === 'function') diagResetTraceEntries(key);
     $('diagTraceLog').textContent = '正在读取持久化日志…';
     $('diagLogState').textContent = `${key} · 等待读取`;
 }
@@ -48,6 +49,7 @@ async function diagReadLogs(reset = false) {
         }
         $('diagTraceLog').textContent = diagLogLines.join('\n\n') || '尚无持久化记录。';
         $('diagLogState').textContent = `${key} · ${data.has_more ? '还有后续记录，点击“读取后续记录”或等待自动跟踪' : data.exists ? '已读到当前末尾' : '日志尚未生成'} · 页面保留容量范围内最近 1000 条预览，完整历史可下载`;
+        if (typeof diagOnLogsUpdated === 'function') diagOnLogsUpdated(key, data);
     } catch (error) { if (sequence === diagLogSequence) $('diagLogState').textContent = `日志读取失败：${error.message}`; throw error; }
     finally { diagReading = false; }
 }
@@ -225,6 +227,12 @@ $('diagDownload').onclick = () => perform(async () => {
     await downloadAudit(key, 'trace');
 });
 document.addEventListener('click', event => {
+    const recent = event.target?.closest?.('[data-recent-trace]');
+    if (recent && recent.dataset.recentTrace) {
+        diagFollow(recent.dataset.recentTrace);
+        perform(() => diagReadLogs());
+        return;
+    }
     const button = event.target.closest('[data-debug-trace]'); if (!button) return;
     selectView('diagnostics/trace');
     diagFollow(button.dataset.debugTrace);
@@ -253,3 +261,272 @@ setInterval(async () => {
         diagPolling = false;
     }
 }, 10000);
+
+// ================= TraceQueryToolbar & TraceOutputViewer =================
+const DIAG_RECENT_TRACES_KEY = 'orbit_diag_recent_traces';
+const DIAG_RECENT_MAX = 8;
+let diagLogEntries = [];
+let diagTraceFilter = 'all';
+let diagTracePlainMode = false;
+
+function diagEscape(value) {
+    if (typeof escapeHtml === 'function') return escapeHtml(value);
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+function diagLoadRecentTraces() {
+    try {
+        const raw = localStorage.getItem(DIAG_RECENT_TRACES_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id)).slice(0, DIAG_RECENT_MAX) : [];
+    } catch (_) { return []; }
+}
+
+function diagSaveRecentTrace(key) {
+    if (!key || !/^[a-zA-Z0-9_-]{1,80}$/.test(key)) return;
+    const next = [key, ...diagLoadRecentTraces().filter(item => item !== key)].slice(0, DIAG_RECENT_MAX);
+    try { localStorage.setItem(DIAG_RECENT_TRACES_KEY, JSON.stringify(next)); } catch (_) { /* storage unavailable */ }
+    diagRenderRecentTraces();
+}
+
+function diagRenderRecentTraces() {
+    const bar = $('diagRecentBar'), container = $('diagRecentChips');
+    if (!bar || !container) return;
+    const items = diagLoadRecentTraces();
+    bar.hidden = !items.length;
+    const active = $('diagTraceId')?.value?.trim() || diagLogKey;
+    container.innerHTML = items.map(id => `<button type="button" class="secondary trace-chip${id === active ? ' active' : ''}" data-recent-trace="${diagEscape(id)}" title="读取 ${diagEscape(id)}">${diagEscape(id)}</button>`).join('');
+}
+
+function diagClassifyEntry(entry) {
+    const event = String(entry?.event || 'log');
+    const text = String(entry?.text || '');
+    const data = entry?.data && typeof entry.data === 'object' ? entry.data : null;
+    const order = data?.order && typeof data.order === 'object' ? data.order : null;
+    const failureCode = String(order?.failureCode || data?.error_code || '');
+    const isError = entry?.level === 'error' || entry?.level === 'warn'
+        || data?.success === false
+        || order?.status === 'failed' || order?.upstream_status === 'failed'
+        || /(?:fail|error|mismatch|lock|timeout|rejected|blocked|denied|lost|stopped)/i.test(event)
+        || Boolean(failureCode);
+    const isCaptcha = order?.stage === 'awaiting_captcha' || order?.stage === 'captcha_submitted'
+        || Boolean(data?.captcha_meta)
+        || /captcha|人机验证|安全验证/i.test(`${event} ${text} ${failureCode}`);
+    const isCard = /(?:card|fund|balance)/i.test(event) || ['getCardList', 'cardDetail'].includes(data?.operation);
+    const isApi = ['request_started', 'request_finished', 'request_deferred', 'request_failed'].includes(event);
+    const isKey = isError || isCaptcha || [
+        'execution_lock_acquired', 'task', 'payment_plan_selected', 'payment_region_selected',
+        'card_payment_decision', 'card_reserved', 'card_funds_before_subscription',
+        'subscription_submission_started', 'subscription_submission_returned',
+        'reconciled', 'payment_attempt_failed', 'worker_error', 'ownership_mismatch',
+        'card_selection_support_locked', 'preflight_completed'
+    ].includes(event) || (event === 'request_finished' && data?.operation === 'createSubscription');
+    const level = isError ? 'error' : isCaptcha ? 'captcha' : isCard ? 'cards' : isApi ? 'api' : isKey ? 'key' : 'info';
+    return { isError, isCaptcha, isCard, isApi, isKey, level };
+}
+
+function diagEntryMatches(entry, filter, term) {
+    const meta = diagClassifyEntry(entry);
+    if (filter === 'key' && !meta.isKey) return false;
+    if (filter === 'error' && !meta.isError) return false;
+    if (filter === 'captcha' && !meta.isCaptcha) return false;
+    if (filter === 'cards' && !meta.isCard) return false;
+    if (filter === 'api' && !meta.isApi) return false;
+    if (!term) return true;
+    const hay = `${entry.event || ''} ${entry.text || ''} ${entry.data ? JSON.stringify(entry.data) : ''}`.toLocaleLowerCase();
+    return hay.includes(term);
+}
+
+function diagPollCycleSignature(entries, start) {
+    const first = entries[start];
+    if (!first || first.event !== 'request_started' || first.data?.operation !== 'getSubscription') return null;
+    const finished = entries[start + 1];
+    if (!finished || finished.event !== 'request_finished' || finished.data?.operation !== 'getSubscription') return null;
+    let end = start + 2;
+    let checked = null, state = null;
+    if (entries[end]?.event === 'subscription_result_checked') { checked = entries[end]; end++; }
+    if (entries[end]?.event === 'task_state' && entries[end]?.data?.orbitcard_state === 'pending') { state = entries[end]; end++; }
+    const order = finished.data?.order || checked?.data?.order || {};
+    const status = String(order.status || '');
+    const upstream = String(order.upstream_status || '');
+    if (finished.data?.success !== true || !['pending', 'processing', 'running'].includes(status) || order.failureCode) return null;
+    const sig = JSON.stringify([
+        finished.data?.http_status, finished.data?.platform_code, status, upstream,
+        order.stage || '', order.error_code || '', order.payment?.amount ?? null, order.payment?.currency || '',
+        state?.text || ''
+    ]);
+    return { end, sig, summary: `status=${status}${order.stage ? ` · stage=${order.stage}` : ''}${order.payment?.amount ? ` · ${order.payment.amount} ${order.payment.currency || ''}` : ''}` };
+}
+
+function diagFoldTraceEntries(entries) {
+    const items = [];
+    let i = 0;
+    while (i < entries.length) {
+        // 1. Fold consecutive identical getSubscription polling rounds (keep 1st round visible, fold rounds 2..N).
+        const cycle = diagPollCycleSignature(entries, i);
+        if (cycle) {
+            const firstEntries = entries.slice(i, cycle.end);
+            let cursor = cycle.end;
+            const repeated = [];
+            while (cursor < entries.length) {
+                const next = diagPollCycleSignature(entries, cursor);
+                if (!next || next.sig !== cycle.sig) break;
+                repeated.push(...entries.slice(cursor, next.end));
+                cursor = next.end;
+            }
+            for (const entry of firstEntries) items.push({ kind: 'entry', entry });
+            if (repeated.length) {
+                const roundCount = repeated.filter(e => e.event === 'request_started').length;
+                items.push({
+                    kind: 'fold',
+                    label: `已折叠 ${roundCount} 轮相同 getSubscription 轮询`,
+                    meta: `${cycle.summary} · ${diagFormatTime(repeated[0].ts)} → ${diagFormatTime(repeated[repeated.length - 1].ts)}`,
+                    entries: repeated
+                });
+            }
+            i = cursor;
+            continue;
+        }
+        // 2. Fold consecutive identical card_unavailable entries with the same reason.
+        if (entries[i]?.event === 'card_unavailable') {
+            const reason = String(entries[i].data?.reason || 'unavailable');
+            let j = i + 1;
+            while (j < entries.length && entries[j]?.event === 'card_unavailable' && String(entries[j].data?.reason || 'unavailable') === reason) j++;
+            if (j - i >= 3) {
+                items.push({
+                    kind: 'fold',
+                    label: `已折叠 ${j - i} 条同类排除记录：card_unavailable`,
+                    meta: `reason=${reason}`,
+                    entries: entries.slice(i, j)
+                });
+                i = j;
+                continue;
+            }
+        }
+        items.push({ kind: 'entry', entry: entries[i] });
+        i++;
+    }
+    return items;
+}
+
+function diagFormatTime(ts) {
+    const date = new Date(ts);
+    if (!Number.isFinite(date.getTime())) return '—';
+    return date.toLocaleString('zh-CN');
+}
+
+function diagFormatLine(entry) {
+    const full = `[${diagFormatTime(entry.ts)}] ${entry.event || 'log'} · ${entry.text || ''}${entry.data ? '\n' + JSON.stringify(entry.data, null, 2) : ''}`;
+    return full.length > 32768 ? full.slice(0, 32768) + '\n[预览已缩短，完整内容请下载日志]' : full;
+}
+
+function diagRenderEntryCard(entry) {
+    const meta = diagClassifyEntry(entry);
+    const badgeLabels = { error: '异常', captcha: '验证', cards: '卡池', api: '接口', key: '关键', info: '记录' };
+    const event = String(entry.event || 'log');
+    const text = String(entry.text || '');
+    const hasData = entry.data && typeof entry.data === 'object' && Object.keys(entry.data).length > 0;
+    const jsonText = hasData ? JSON.stringify(entry.data, null, 2) : '';
+    const trimmedJson = jsonText.length > 32768 ? jsonText.slice(0, 32768) + '\n[预览已缩短，完整内容请下载日志]' : jsonText;
+    const openByDefault = meta.isError || meta.isCaptcha ? ' open' : '';
+    const payloadHtml = hasData
+        ? `<details class="trace-payload"${openByDefault}><summary>查看字段详情</summary><pre class="trace-json">${diagEscape(trimmedJson)}</pre></details>`
+        : '';
+    return `<article class="trace-entry trace-level-${meta.level}"><header class="trace-entry-head"><time class="trace-ts">${diagEscape(diagFormatTime(entry.ts))}</time><span class="trace-badge trace-badge-${meta.level}">${badgeLabels[meta.level]}</span><code class="trace-event">${diagEscape(event)}</code><span class="trace-text">${diagEscape(text)}</span></header>${payloadHtml}</article>`;
+}
+
+function diagRenderTraceViewer() {
+    const rich = $('diagTraceRich'), empty = $('diagTraceEmpty'), pre = $('diagTraceLog'), toggle = $('diagTraceViewToggle');
+    const foldEnabled = $('diagFoldPolling') ? Boolean($('diagFoldPolling').checked) : true;
+    const term = ($('diagTraceSearch')?.value || '').trim().toLocaleLowerCase();
+    const filtered = diagLogEntries.filter(entry => diagEntryMatches(entry, diagTraceFilter, term));
+    const filteredPlain = filtered.map(diagFormatLine).join('\n\n');
+    if (diagLogEntries.length) {
+        if (pre) pre.textContent = filteredPlain || '当前筛选条件下没有匹配的日志记录。';
+    }
+    const logTools = pre?.previousElementSibling?.classList?.contains?.('log-tools') ? pre.previousElementSibling : null;
+    if (!diagLogEntries.length) {
+        if (empty) {
+            empty.hidden = false;
+            empty.innerHTML = diagLogKey
+                ? `<strong>尚无持久化记录</strong><p>编号 <code>${diagEscape(diagLogKey)}</code> 暂未生成日志，可稍后点击「读取后续记录」或保持自动跟踪。</p>`
+                : '<strong>尚未加载链路日志</strong><p>在上方输入 <code>debug-…</code>、<code>manual-…</code> 或订单的任务日志编号并点击「读取持久化日志」，也可以直接点击下方管理员订单或总览中的「链路日志」按钮。</p>';
+        }
+        if (rich) { rich.hidden = true; rich.innerHTML = ''; }
+        if (pre) pre.hidden = !diagTracePlainMode;
+        if (logTools) logTools.hidden = !diagTracePlainMode;
+        return;
+    }
+    if (empty) empty.hidden = true;
+    if (toggle) {
+        toggle.textContent = diagTracePlainMode ? '切换结构化视图' : '切换纯文本视图';
+        toggle.setAttribute?.('aria-pressed', String(diagTracePlainMode));
+    }
+    if (diagTracePlainMode) {
+        if (rich) rich.hidden = true;
+        if (pre) pre.hidden = false;
+        if (logTools) logTools.hidden = false;
+        return;
+    }
+    if (pre) pre.hidden = true;
+    if (logTools) logTools.hidden = true;
+    if (!rich) return;
+    rich.hidden = false;
+    if (!filtered.length) {
+        rich.innerHTML = '<div class="trace-empty-inline">当前筛选条件下暂无匹配日志，请切换阶段过滤或清空关键词。</div>';
+        return;
+    }
+    const rendered = foldEnabled ? diagFoldTraceEntries(filtered) : filtered.map(entry => ({ kind: 'entry', entry }));
+    rich.innerHTML = rendered.map(item => {
+        if (item.kind === 'fold') {
+            return `<details class="trace-fold-group"><summary><span class="trace-fold-title">${diagEscape(item.label)}</span><span class="trace-fold-meta">${diagEscape(item.meta)}</span></summary><div class="trace-fold-body">${item.entries.map(diagRenderEntryCard).join('')}</div></details>`;
+        }
+        return diagRenderEntryCard(item.entry);
+    }).join('');
+}
+
+function diagResetTraceEntries(key) {
+    diagLogEntries = [];
+    diagRenderRecentTraces();
+    diagRenderTraceViewer();
+}
+
+function diagOnLogsUpdated(key, data) {
+    if (data?.reset) diagLogEntries = [];
+    for (const entry of data?.entries || []) {
+        diagLogEntries.push(entry);
+        while (diagLogEntries.length > 1000) diagLogEntries.shift();
+    }
+    diagSaveRecentTrace(key);
+    diagRenderTraceViewer();
+}
+
+function diagSetTraceFilter(filter) {
+    diagTraceFilter = filter || 'all';
+    (document.querySelectorAll?.('[data-trace-filter]') || []).forEach(item => {
+        const active = (item.dataset?.traceFilter || 'all') === diagTraceFilter;
+        item.classList?.toggle('active', active);
+        item.setAttribute?.('aria-pressed', String(active));
+    });
+    diagRenderTraceViewer();
+}
+
+(document.querySelectorAll?.('[data-trace-filter]') || []).forEach(button => {
+    button.addEventListener('click', () => diagSetTraceFilter(button.dataset?.traceFilter || 'all'));
+});
+if ($('diagTraceSearch')) $('diagTraceSearch').addEventListener('input', diagRenderTraceViewer);
+if ($('diagFoldPolling')) $('diagFoldPolling').addEventListener('change', diagRenderTraceViewer);
+if ($('diagTraceViewToggle')) {
+    $('diagTraceViewToggle').addEventListener('click', () => {
+        diagTracePlainMode = !diagTracePlainMode;
+        diagRenderTraceViewer();
+    });
+}
+if ($('diagClearRecent')) {
+    $('diagClearRecent').addEventListener('click', () => {
+        try { localStorage.removeItem(DIAG_RECENT_TRACES_KEY); } catch (_) { /* storage unavailable */ }
+        diagRenderRecentTraces();
+    });
+}
+diagRenderRecentTraces();
+diagRenderTraceViewer();

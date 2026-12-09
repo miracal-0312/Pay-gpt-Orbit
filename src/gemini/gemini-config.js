@@ -28,6 +28,7 @@ const GEMINI_CONFIG_KEYS = Object.freeze([
     'gemini_auto_retry_on_card_fail',
     'gemini_auto_refund_cdk_on_fail',
     'gemini_default_proxy',
+    'gemini_allowed_regions',
     'gemini_site_settings',
     'gemini_countries'
 ]);
@@ -116,6 +117,21 @@ function normalizeGeminiPlanPrices(raw) {
     return result;
 }
 
+function normalizeAllowedRegions(raw) {
+    const rawList = Array.isArray(raw)
+        ? raw
+        : typeof raw === 'string'
+            ? raw.split(/[,，\s]+/)
+            : [];
+    const cleaned = [];
+    for (const item of rawList) {
+        const code = String(item || '').trim().toUpperCase();
+        if (/^[A-Z]{2}$/.test(code) && !cleaned.includes(code)) cleaned.push(code);
+        if (cleaned.length >= 30) break;
+    }
+    return cleaned;
+}
+
 function normalizeCountries(raw) {
     const savedMap = new Map();
     if (Array.isArray(raw)) {
@@ -188,6 +204,7 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
         let siteSettings = { ...DEFAULT_SITE_SETTINGS };
         try { siteSettings = normalizeSiteSettings(safeJsonParse(map.gemini_site_settings, null)); } catch (_) { siteSettings = { ...DEFAULT_SITE_SETTINGS }; }
         const countries = normalizeCountries(safeJsonParse(map.gemini_countries, null));
+        const allowedRegions = normalizeAllowedRegions(safeJsonParse(map.gemini_allowed_regions, map.gemini_allowed_regions || []));
 
         const config = {
             enabled: map.gemini_enabled == null ? true : map.gemini_enabled === '1',
@@ -201,6 +218,7 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
             auto_retry_on_card_fail: map.gemini_auto_retry_on_card_fail == null ? true : map.gemini_auto_retry_on_card_fail === '1',
             auto_refund_cdk_on_fail: map.gemini_auto_refund_cdk_on_fail == null ? true : map.gemini_auto_refund_cdk_on_fail === '1',
             default_proxy: String(map.gemini_default_proxy || '').trim().slice(0, 512),
+            allowed_regions: allowedRegions,
             site_settings: siteSettings,
             countries
         };
@@ -248,6 +266,10 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
             }
             values.gemini_default_proxy = proxy;
         }
+        if (Object.hasOwn(input, 'allowed_regions') || Object.hasOwn(input, 'allowedRegions')) {
+            const rawAllowed = Object.hasOwn(input, 'allowed_regions') ? input.allowed_regions : input.allowedRegions;
+            values.gemini_allowed_regions = JSON.stringify(normalizeAllowedRegions(rawAllowed));
+        }
         if (Object.hasOwn(input, 'site_settings')) {
             values.gemini_site_settings = JSON.stringify(normalizeSiteSettings({ ...current.site_settings, ...(input.site_settings || {}) }));
         }
@@ -273,4 +295,5 @@ module.exports.FUNDING_MODES = FUNDING_MODES;
 module.exports.normalizeUpstreamUrl = normalizeUpstreamUrl;
 module.exports.normalizeFundingMode = normalizeFundingMode;
 module.exports.normalizeGeminiPlanPrices = normalizeGeminiPlanPrices;
+module.exports.normalizeAllowedRegions = normalizeAllowedRegions;
 module.exports.maskSecret = maskSecret;

@@ -14,7 +14,8 @@ const createCardStore = require('../src/db/orbitcard-card-store');
 const createGeminiConfig = require('../src/gemini/gemini-config');
 const { createGeminiFundingService, computeTopupPlan, ceilCents } = require('../src/gemini/gemini-funding-service');
 const { createGeminiCardBridge } = require('../src/gemini/gemini-card-bridge');
-const { createGeminiRedeemService, isCardRelatedFailure } = require('../src/gemini/gemini-redeem-service');
+const { createGeminiRedeemService, isCardRelatedFailure, classifyUpstreamOrder } = require('../src/gemini/gemini-redeem-service');
+const { createGeminiUpstreamClient } = require('../src/gemini/gemini-upstream-client');
 const { registerGeminiRoutes, isGeminiHost } = require('../src/http/gemini-http');
 const { cardScope } = require('../src/orbitcard/orbitcard-card-policy');
 const { encryptConfigSecret, decryptConfigSecret } = require('../src/db/mysql-core');
@@ -404,4 +405,40 @@ test('Gemini card bridge picks sufficient-balance cards before top-up cards', ()
     ], new Map(), { excludeSet: new Set(), targetUnits: money.units('20.00'), fundingMode: 'diff' });
     // Card 4 is excluded (reached 3-order cap); Card 3 wins (enough balance + higher count 2), then Card 2, then Card 1.
     assert.deepEqual(ranked.map(c => c.card_id), [3, 2, 1]);
+});
+
+test('Gemini allowedRegions config, upstream forwarding, and REGION_LOCKED classification work without disabling cards', async () => {
+    assert.deepEqual(createGeminiConfig.normalizeAllowedRegions('bo, ph, JP, invalid, jp，US'), ['BO', 'PH', 'JP', 'US']);
+    assert.deepEqual(createGeminiConfig.normalizeAllowedRegions(['tr', 'TR', '12', 'id']), ['TR', 'ID']);
+
+    const sent = [];
+    const client = createGeminiUpstreamClient({
+        getConfig: async () => ({ upstream_url: 'https://gemini.vpss.eu.cc', upstream_api_key: 'gp_live_test_123456' }),
+        fetchImpl: async (url, init) => {
+            sent.push({ url, body: JSON.parse(init.body) });
+            return { ok: true, status: 201, text: async () => JSON.stringify({ order: { id: 'UP-1', status: 'SESSION_RECEIVED' } }) };
+        }
+    });
+    const created = await client.createOrder({
+        planId: 'GEMINI_PRO',
+        countryCode: 'JP',
+        allowedRegions: ['BO', 'PH', 'JP'],
+        sessionId: 'sid',
+        sessionToken: 'stok',
+        cardPayload: { number: '4111' }
+    });
+    assert.equal(created.ok, true);
+    assert.deepEqual(sent[0].body.allowedRegions, ['BO', 'PH', 'JP']);
+
+    const regionLockedOrder = {
+        status: 'FAILED',
+        outcome: { tag: 'REGION_LOCKED', lockedRegion: 'BR', reason: 'REGION_LOCKED' }
+    };
+    const classified = classifyUpstreamOrder(regionLockedOrder);
+    assert.equal(classified.state, 'FAILED');
+    assert.equal(classified.stage, 'REGION_LOCKED');
+    assert.equal(classified.errorCode, 'REGION_LOCKED');
+    assert.equal(classified.lockedRegion, 'BR');
+    assert.match(classified.errorMessage, /BR/);
+    assert.equal(isCardRelatedFailure(regionLockedOrder, classified.errorMessage), false);
 });

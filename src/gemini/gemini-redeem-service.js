@@ -15,11 +15,13 @@ const NON_CARD_EXCLUSION_PATTERNS = [
     /UNAUTHORIZED/i,
     /ALREADY_SUBSCRIBED/i,
     /CLOSE_PAYMENTS_PROFILE/i,
+    /REGION_LOCKED/i,
     /INSUFFICIENT_CREDITS/i,
     /会话已过期/,
     /登录态/,
     /已有.*(?:订阅|会员)/,
-    /(?:支付|付款)资料.*(?:限制|关闭)/,
+    /(?:支付|付款)资料.*(?:限制|关闭|锁定)/,
+    /账号付款资料锁/,
     /次数不足/,
     /积分不足/
 ];
@@ -102,21 +104,37 @@ function classifyUpstreamOrder(upstreamOrder) {
     const subErr = upstreamOrder.worker?.result?.subscribeError
         || (subStatus && !['ACTIVE', 'PENDING_ADAPTER', 'PENDING_SUBSCRIBE'].includes(subStatus) ? subStatus : null);
     if (st === 'FAILED' || (st === 'SUBSCRIPTION_PENDING' && subErr)) {
+        const outcomeTag = upstreamOrder.outcome?.tag || '';
+        const lockedRegion = upstreamOrder.outcome?.lockedRegion || null;
+        if (outcomeTag === 'REGION_LOCKED') {
+            const msg = lockedRegion
+                ? `账号付款资料锁定在 ${lockedRegion}，不在允许的地区白名单内，请关闭付款资料或更换谷歌账号后重试`
+                : '账号付款资料锁区不在允许的地区白名单内，请关闭付款资料或更换谷歌账号后重试';
+            return {
+                state: 'FAILED',
+                stage: 'REGION_LOCKED',
+                label: lockedRegion ? `账号锁区（${lockedRegion}）` : '账号锁区不在白名单内',
+                errorCode: 'REGION_LOCKED',
+                errorMessage: msg,
+                lockedRegion
+            };
+        }
         const rawDetail = upstreamOrder.outcome?.reason
             || upstreamOrder.outcome?.detail
             || upstreamOrder.outcome?.summary
             || upstreamOrder.worker?.result?.subscribeDetail
             || upstreamOrder.worker?.result?.detail
             || upstreamOrder.worker?.error
-            || upstreamOrder.outcome?.tag
+            || outcomeTag
             || subErr
             || '开通失败';
         return {
             state: 'FAILED',
             stage: 'FAILED',
             label: upstreamOrder.display?.label || '开通失败',
-            errorCode: upstreamOrder.outcome?.code || upstreamOrder.outcome?.tag || subErr || 'ORDER_FAILED',
-            errorMessage: sanitizeCustomerReason(rawDetail) || '开通失败'
+            errorCode: upstreamOrder.outcome?.code || outcomeTag || subErr || 'ORDER_FAILED',
+            errorMessage: sanitizeCustomerReason(rawDetail) || '开通失败',
+            lockedRegion
         };
     }
     if (st === 'SUBSCRIPTION_PENDING') {
@@ -308,6 +326,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             } : null,
             errorCode: order.errorCode,
             errorMessage: order.errorMessage,
+            lockedRegion: order.lockedRegion || order.upstreamSnapshot?.outcome?.lockedRegion || null,
             cdkRefunded: Boolean(order.status === 'FAILED' && order.cdkRefunded),
             events: logs.map(l => ({ at: l.at, stage: l.level || 'info', detail: l.message || '' })),
             logs,
@@ -705,9 +724,11 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             );
 
             const proxy = resolveProxy(cfg, finalCountry);
+            const allowedRegions = Array.isArray(cfg.allowed_regions) && cfg.allowed_regions.length ? cfg.allowed_regions : undefined;
             const created = await upstream.createOrder({
                 planId: plan.upstreamPlanId,
                 countryCode: finalCountry,
+                allowedRegions,
                 sessionId: slot.sessionId,
                 sessionToken: slot.sessionToken,
                 cardPayload: prepared.cardPayload,
@@ -908,9 +929,11 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         }
 
         const proxy = resolveProxy(cfg, order.countryCode);
+        const allowedRegions = Array.isArray(cfg.allowed_regions) && cfg.allowed_regions.length ? cfg.allowed_regions : undefined;
         const created = await upstream.createOrder({
             planId: order.upstreamPlanId,
             countryCode: order.countryCode,
+            allowedRegions,
             sessionId,
             sessionToken,
             cardPayload: prepared.cardPayload,
@@ -1031,13 +1054,15 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             if (classified.state === 'SUCCESS') {
                 stopPolling(order.orderNo);
                 retryCookies.delete(order.orderNo);
+                const payNote = upstreamOrder?.payment_amount != null && upstreamOrder?.payment_currency
+                    ? `，实扣 ${upstreamOrder.payment_amount} ${upstreamOrder.payment_currency}` : '';
                 const settled = await store.settleGeminiOrderSuccess({
                     orderNo: order.orderNo,
                     upstreamOrderId: upstreamOrder.id || order.upstreamOrderId,
                     upstreamStatus: upstreamOrder.status || 'SUBSCRIPTION_ACTIVE',
                     upstreamSnapshot: upstreamOrder,
                     durationMs: computeDurationMs({ ...order, status: 'SUCCESS', finishedAt: new Date().toISOString() }),
-                    logMessage: `Google AI 订阅已成功激活（共享卡 ****${order.cardLast4} 已计入 3 次共享上限）`
+                    logMessage: `Google AI 订阅已成功激活（共享卡 ****${order.cardLast4} 已计入 3 次共享上限${payNote}）`
                 });
                 audit({
                     jobKey: order.cardJobKey || order.orderNo,

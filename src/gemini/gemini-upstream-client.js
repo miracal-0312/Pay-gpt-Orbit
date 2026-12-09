@@ -118,10 +118,11 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         return { ok: true, session: r.data.session };
     }
 
-    async function createOrder({ planId, countryCode, sessionId, sessionToken, cardPayload, proxy }) {
+    async function createOrder({ planId, countryCode, allowedRegions, sessionId, sessionToken, cardPayload, proxy }) {
         const body = {
             plan: planId,
             region: countryCode,
+            ...(Array.isArray(allowedRegions) && allowedRegions.length ? { allowedRegions } : {}),
             sessionId,
             sessionToken,
             card: cardPayload,

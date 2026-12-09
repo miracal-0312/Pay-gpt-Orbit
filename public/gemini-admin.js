@@ -41,6 +41,9 @@
         byId('geminiAutoRetry').checked = Boolean(cfg.auto_retry_on_card_fail);
         byId('geminiAutoRefund').checked = Boolean(cfg.auto_refund_cdk_on_fail);
         byId('geminiDefaultProxy').value = cfg.default_proxy || '';
+        if (byId('geminiAllowedRegions')) {
+            byId('geminiAllowedRegions').value = Array.isArray(cfg.allowed_regions) ? cfg.allowed_regions.join(',') : '';
+        }
         const site = cfg.site_settings || {};
         byId('geminiSiteName').value = site.siteName || '';
         byId('geminiSiteSubtitle').value = site.siteSubtitle || '';
@@ -75,6 +78,7 @@
             auto_retry_on_card_fail: byId('geminiAutoRetry').checked,
             auto_refund_cdk_on_fail: byId('geminiAutoRefund').checked,
             default_proxy: byId('geminiDefaultProxy').value.trim(),
+            allowed_regions: byId('geminiAllowedRegions') ? byId('geminiAllowedRegions').value.trim() : '',
             site_settings: {
                 siteName: byId('geminiSiteName').value.trim(),
                 siteSubtitle: byId('geminiSiteSubtitle').value.trim(),
@@ -106,6 +110,9 @@
             const cardInfo = o.orbitcardCardId
                 ? `卡 ${esc(o.orbitcardCardId)}${o.cardLast4 ? ` (****${esc(o.cardLast4)})` : ''}${o.fundingAmount ? `<br><small>${esc(modeLabels[o.fundingMode] || o.fundingMode)} +${esc(o.fundingAmount)} USD</small>` : ''}`
                 : '未分配';
+            const payInfo = (o.paymentAmount != null && o.paymentCurrency)
+                ? `<br><small class="debug-passed">实扣 ${esc(o.paymentAmount)} ${esc(o.paymentCurrency)}</small>` : '';
+            const lockBadge = o.lockedRegion ? ` <span class="pill pending">锁区 ${esc(o.lockedRegion)}</span>` : '';
             const retryInfo = o.retryCount ? `<br><small>换卡重试：${esc(o.retryCount)}/${esc(o.retryMax)}</small>` : '';
             const actions = [
                 `<button type="button" class="secondary" data-gem-sync="${esc(o.orderNo)}">同步</button>`,
@@ -118,8 +125,8 @@
             ].filter(Boolean).join(' ');
             return `<tr>
                 <td>${esc(time)}<br><code>${esc(o.orderNo)}</code>${o.upstreamOrderId ? `<br><small>上游 ${esc(o.upstreamOrderId)}</small>` : ''}</td>
-                <td><code>${esc(o.cdkCode)}</code><br>${esc(o.planName || o.planType)} · ${esc(o.countryCode)}</td>
-                <td>${esc(o.email || '—')}<br>${cardInfo}${retryInfo}</td>
+                <td><code>${esc(o.cdkCode)}</code><br>${esc(o.planName || o.planType)} · ${esc(o.countryCode)}${lockBadge}</td>
+                <td>${esc(o.email || '—')}<br>${cardInfo}${payInfo}${retryInfo}</td>
                 <td><span class="pill ${cls}">${esc(text)}</span><br>${esc(o.stageLabel || '')}${o.errorMessage ? `<br><small>${esc(o.errorMessage)}</small>` : ''}</td>
                 <td>${actions}</td>
             </tr>`;

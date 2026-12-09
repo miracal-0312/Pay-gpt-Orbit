@@ -80,6 +80,7 @@ async function requestOnce(url, body, method) {
     if (!response.ok || data.success === false) {
         if (data.secondaryRequired) {
             localStorage.removeItem(SECONDARY_KEY); $('unlockState').textContent = '请重新验证二级密码';
+            if (typeof syncSecondaryBar === 'function') syncSecondaryBar(0, '请重新验证二级密码');
             if (typeof lockEmailNotificationForm === 'function') lockEmailNotificationForm();
         }
         const error = new Error(data.message || `请求失败（${response.status}）`);
@@ -744,7 +745,9 @@ function form(id, handler) {
 }
 form('unlockForm', async () => {
     const data = await request('/api/admin/verify-secondary', { password: $('secondaryPassword').value });
-    $('secondaryPassword').value = ''; localStorage.setItem(SECONDARY_KEY, data.secondaryToken); $('unlockState').textContent = '已验证'; await loadSelected(); notice('二级验证已通过', 'success');
+    $('secondaryPassword').value = ''; localStorage.setItem(SECONDARY_KEY, data.secondaryToken); $('unlockState').textContent = '已验证';
+    if (typeof syncSecondaryBar === 'function') syncSecondaryBar(data.expiresAt);
+    await loadSelected(); notice('二级验证已通过', 'success');
 });
 form('generateForm', async () => {
     const plan = $('planType').value;
@@ -770,7 +773,26 @@ async function loadManualCatalog() {
     $('manualCatalogState').textContent = `实时套餐 ${manualCatalog.plans.length} 项；提交时自动读取卡台卡片并准备支付资金。`;
 }
 function renderManualOrders(orders) {
-    $('manualOrderRows').innerHTML = orders.map(order => {
+    const modeFilter = $('manualOrderModeFilter')?.value || '';
+    const stateFilter = $('manualOrderStateFilter')?.value || '';
+    const copyChip = (value, label) => value
+        ? `<button type="button" class="copy-chip" data-copy-text="${escapeHtml(value)}" title="复制${escapeHtml(label)}">复制</button>` : '';
+    const filtered = orders.filter(order => {
+        if (modeFilter && order.mode !== modeFilter) return false;
+        if (!stateFilter) return true;
+        const businessResult = ['success', 'failed'].includes(order.manual_result) ? order.manual_result
+            : order.business_status === 'closed' && ['success', 'failed'].includes(order.business_result) ? order.business_result : '';
+        const closed = Boolean(businessResult) || order.business_status === 'closed';
+        if (stateFilter === 'closed') return closed;
+        if (stateFilter === 'success') return businessResult === 'success' || (!closed && order.state === 'success');
+        if (stateFilter === 'failed') return businessResult === 'failed' || (!closed && ['failed', 'rejected', 'support_locked'].includes(order.state));
+        if (stateFilter === 'active') return !closed && !['success', 'failed', 'rejected', 'support_locked'].includes(order.state);
+        return true;
+    });
+    if ($('manualOrdersCount')) {
+        $('manualOrdersCount').textContent = filtered.length === orders.length ? `${orders.length} 条` : `${filtered.length} / ${orders.length} 条`;
+    }
+    $('manualOrderRows').innerHTML = filtered.map(order => {
         const businessResult = ['success', 'failed'].includes(order.manual_result) ? order.manual_result
             : order.business_status === 'closed' && ['success', 'failed'].includes(order.business_result) ? order.business_result : '';
         const closed = Boolean(businessResult) || order.business_status === 'closed';
@@ -784,11 +806,13 @@ function renderManualOrders(orders) {
             ? `<button type="button" class="secondary" data-refresh-manual="${escapeHtml(order.request_id)}">${closed ? '核对原记录' : ['funding_waiting','funding_review','funding_pending','card_pending'].includes(order.state) ? '核对原资金' : '查询原订单'}</button>` : ''}
             <button type="button" class="secondary" data-order-manual="${escapeHtml(order.request_id)}" data-order-kind="admin">人工修改</button>
             <button type="button" class="secondary" data-download-manual="${escapeHtml(order.client_order_no)}">下载日志</button> <button type="button" class="secondary" data-debug-trace="${escapeHtml(order.client_order_no)}">链路日志</button>`;
-        return `<tr><td>${escapeHtml(new Date(order.created_at).toLocaleString('zh-CN'))}<br>${escapeHtml(order.target_email)}</td>
-            <td>${order.mode === 'fulfillment' ? '人工交付' : '测试开通'}<br>${escapeHtml(order.plan_name || order.plan_type)}<br>${order.card_id ? `卡 ${escapeHtml(order.card_id)}` : '待选卡'}${order.cdk_code ? `<br><code>${escapeHtml(order.cdk_code)}</code>` : ''}</td>
-            <td><code>${escapeHtml(order.client_order_no)}</code><br><small>请求 ${escapeHtml(order.request_id)}</small>${order.task_no ? `<br><code>${escapeHtml(order.task_no)}</code>` : ''}</td>
-            <td>${outcome}<br>第 ${escapeHtml(order.attempt || 1)} / 3 次尝试${captcha}</td><td>${action}<div class="attempt-links">${previousAttempts}</div></td></tr>`;
-    }).join('') || '<tr><td colspan="5">暂无管理员订单</td></tr>';
+        const modeTag = order.mode === 'fulfillment' ? '<span class="pill order-mode-tag">人工交付</span>' : '<span class="pill order-mode-tag">测试开通</span>';
+        return `<tr><td data-label="时间 / 目标账号"><span class="order-time">${escapeHtml(new Date(order.created_at).toLocaleString('zh-CN'))}</span><br><strong class="order-email">${escapeHtml(order.target_email)}</strong></td>
+            <td data-label="模式 / 套餐 / 卡片">${modeTag} <span>${escapeHtml(order.plan_name || order.plan_type)}</span><br><small>${order.card_id ? `卡 ${escapeHtml(order.card_id)}` : '待选卡'}</small>${order.cdk_code ? `<div class="code-line"><code>${escapeHtml(order.cdk_code)}</code>${copyChip(order.cdk_code, 'CDK')}</div>` : ''}</td>
+            <td data-label="原订单号"><div class="code-line"><code>${escapeHtml(order.client_order_no)}</code>${copyChip(order.client_order_no, '商户订单号')}</div><div class="code-line"><small>请求 ${escapeHtml(order.request_id)}</small>${copyChip(order.request_id, '请求编号')}</div>${order.task_no ? `<div class="code-line"><code>${escapeHtml(order.task_no)}</code>${copyChip(order.task_no, '平台单号')}</div>` : ''}</td>
+            <td data-label="业务状态">${outcome}<div class="order-attempt-meta">第 ${escapeHtml(order.attempt || 1)} / 3 次尝试${captcha}</div></td>
+            <td data-label="操作"><div class="order-actions-wrap">${action}</div><div class="attempt-links">${previousAttempts}</div></td></tr>`;
+    }).join('') || `<tr><td colspan="5">${orders.length ? '当前筛选条件下暂无匹配订单' : '暂无管理员订单'}</td></tr>`;
 }
 async function loadManualOrders() {
     const data = await request('/api/admin/manual/orders');
@@ -1207,11 +1231,93 @@ document.addEventListener('click', event => {
     if (refresh) perform(async () => { refresh.disabled = true; try { const data = await request(`/api/admin/orders/${encodeURIComponent(refresh.dataset.refreshOrder)}/refresh`, {}); showPaymentQueueFull(data.data, refresh.dataset.refreshOrder); await loadOverview(); notice('已查询原订单', 'success'); } finally { refresh.disabled = false; } });
     const changeStatus = event.target.closest('[data-cdk-status]');
     if (changeStatus) editCdkStatus(changeStatus);
+    const copyBtn = event.target.closest('[data-copy-text]');
+    if (copyBtn) {
+        const text = copyBtn.dataset.copyText || '';
+        const original = copyBtn.textContent;
+        copyBtn.disabled = true;
+        Promise.resolve().then(() => navigator.clipboard?.writeText(text)).then(() => {
+            copyBtn.textContent = '已复制';
+        }).catch(() => {
+            copyBtn.textContent = '复制失败';
+        }).finally(() => {
+            setTimeout(() => { copyBtn.textContent = original; copyBtn.disabled = false; }, 1600);
+        });
+        return;
+    }
     const remove = event.target.closest('[data-delete-cdk]');
     if (remove && confirm(`确定删除未使用的卡密 ${remove.dataset.deleteCdk}？`)) perform(async () => { await request(`/api/admin/cdks/${encodeURIComponent(remove.dataset.deleteCdk)}`, undefined, 'DELETE'); await loadCdks(); });
 });
+if ($('manualOrderModeFilter')) $('manualOrderModeFilter').addEventListener('change', () => renderManualOrders(manualOrders));
+if ($('manualOrderStateFilter')) $('manualOrderStateFilter').addEventListener('change', () => renderManualOrders(manualOrders));
+
+let secondaryExpiresAt = 0, secondaryTimer = null;
+function parseTokenExpiry(token) {
+    if (!token || typeof token !== 'string' || typeof atob !== 'function') return 0;
+    const part = token.split('.')[0];
+    if (!part) return 0;
+    try {
+        const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        const payload = JSON.parse(atob(padded));
+        return Number.isFinite(Number(payload?.exp)) ? Number(payload.exp) : 0;
+    } catch (_) { return 0; }
+}
+function formatDurationMmSs(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+function renderSecondaryStatus(fallbackText) {
+    const token = localStorage.getItem(SECONDARY_KEY);
+    const bar = $('secondFactorBar');
+    const badge = $('unlockBadge');
+    const lockBtn = $('lockSecondary');
+    if (!token) {
+        secondaryExpiresAt = 0;
+        if (secondaryTimer) { clearInterval(secondaryTimer); secondaryTimer = null; }
+        bar?.classList.remove('is-unlocked');
+        if (badge) { badge.textContent = '未解锁'; badge.className = 'pill unlock-badge is-locked'; }
+        if (lockBtn) lockBtn.hidden = true;
+        if (fallbackText && $('unlockState')) $('unlockState').textContent = fallbackText;
+        return;
+    }
+    if (!secondaryExpiresAt) secondaryExpiresAt = parseTokenExpiry(token);
+    const remaining = secondaryExpiresAt ? secondaryExpiresAt - Date.now() : 0;
+    if (secondaryExpiresAt && remaining <= 0) {
+        localStorage.removeItem(SECONDARY_KEY);
+        if (typeof lockEmailNotificationForm === 'function') lockEmailNotificationForm();
+        renderSecondaryStatus('验证已过期，请重新验证');
+        return;
+    }
+    bar?.classList.add('is-unlocked');
+    if (badge) { badge.textContent = '已解锁'; badge.className = 'pill unlock-badge is-unlocked'; }
+    if (lockBtn) lockBtn.hidden = false;
+    if ($('unlockState')) {
+        $('unlockState').textContent = secondaryExpiresAt ? `已验证 · 剩余 ${formatDurationMmSs(remaining)}` : '验证已保存';
+    }
+}
+function syncSecondaryBar(expiresAtHint, fallbackText) {
+    const hint = Number(expiresAtHint);
+    if (Number.isFinite(hint) && hint > 0) secondaryExpiresAt = hint;
+    else if (expiresAtHint === 0) secondaryExpiresAt = 0;
+    else secondaryExpiresAt = parseTokenExpiry(localStorage.getItem(SECONDARY_KEY));
+    renderSecondaryStatus(fallbackText);
+    if (localStorage.getItem(SECONDARY_KEY) && secondaryExpiresAt && !secondaryTimer && typeof setInterval === 'function') {
+        secondaryTimer = setInterval(() => renderSecondaryStatus(), 1000);
+    }
+}
+if ($('lockSecondary')) {
+    $('lockSecondary').addEventListener('click', () => {
+        localStorage.removeItem(SECONDARY_KEY);
+        if (typeof lockEmailNotificationForm === 'function') lockEmailNotificationForm();
+        syncSecondaryBar(0, '已手动锁定');
+        notice('二级验证已锁定');
+    });
+}
 perform(async () => {
-    if (localStorage.getItem(SECONDARY_KEY)) $('unlockState').textContent = '验证已保存';
+    syncSecondaryBar(undefined, '尚未验证');
     const session = await request('/api/admin/session');
     if (session.loginUrl) loginUrl = session.loginUrl;
     if (session.token) localStorage.setItem(TOKEN_KEY, session.token);

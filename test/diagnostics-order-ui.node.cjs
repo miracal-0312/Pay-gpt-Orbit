@@ -243,3 +243,42 @@ test('ordinary tests keep 15 minutes and starting a new test clears the previous
     assert.equal(f.calls.length, calls);
     assert.equal(f.node('diagAutoLogs').checked, false);
 });
+
+test('trace viewer folds repeated getSubscription polls and consecutive card_unavailable batches, highlights timestamps, and filters by stage', () => {
+    const f = setup();
+    const pollRound = (ts, stage = 'awaiting_captcha', status = 'processing') => ([
+        { ts, event: 'request_started', text: 'getSubscription request_started', data: { operation: 'getSubscription' } },
+        { ts: ts + 400, event: 'request_finished', text: 'getSubscription request_finished', data: { operation: 'getSubscription', http_status: 200, platform_code: 0, success: true, order: { status, upstream_status: status, stage } } },
+        { ts: ts + 401, event: 'subscription_result_checked', text: '已校验原订单归属并读取订阅结果', data: { order: { status, upstream_status: status, stage } } },
+        { ts: ts + 402, event: 'task_state', text: '请完成人机验证，系统将继续查询原订单', data: { status: 'running', orbitcard_state: 'pending' } }
+    ]);
+    const entries = [
+        { ts: 1000, event: 'card_unavailable', text: '排除', data: { card_id: 1, reason: 'missing_from_platform_list' } },
+        { ts: 1001, event: 'card_unavailable', text: '排除', data: { card_id: 2, reason: 'missing_from_platform_list' } },
+        { ts: 1002, event: 'card_unavailable', text: '排除', data: { card_id: 3, reason: 'missing_from_platform_list' } },
+        { ts: 1003, event: 'card_unavailable', text: '排除', data: { card_id: 4, reason: 'missing_from_platform_list' } },
+        ...pollRound(2000),
+        ...pollRound(7000),
+        ...pollRound(12000),
+        { ts: 17000, event: 'payment_attempt_failed', text: '支付已明确失败', data: { order: { status: 'failed', failureCode: 'MANUAL_CAPTCHA_TIMEOUT' } } }
+    ];
+    f.node('diagFoldPolling').checked = true;
+    f.context.diagOnLogsUpdated('trace-1', { reset: true, entries });
+    const html = f.node('diagTraceRich').innerHTML;
+    assert.match(html, /已折叠 4 条同类排除记录：card_unavailable/);
+    assert.match(html, /已折叠 2 轮相同 getSubscription 轮询/);
+    assert.match(html, /trace-ts/);
+    assert.match(html, /trace-level-error/);
+    assert.equal(f.node('diagTraceEmpty').hidden, true);
+    assert.equal(f.node('diagTraceRich').hidden, false);
+
+    // Filtering by error isolates failure entries
+    f.context.diagSetTraceFilter('error');
+    assert.match(f.node('diagTraceRich').innerHTML, /MANUAL_CAPTCHA_TIMEOUT/);
+    assert.doesNotMatch(f.node('diagTraceRich').innerHTML, /card_unavailable/);
+
+    // Filtering by captcha surfaces awaiting_captcha and MANUAL_CAPTCHA_TIMEOUT
+    f.context.diagSetTraceFilter('captcha');
+    assert.match(f.node('diagTraceRich').innerHTML, /awaiting_captcha/);
+    assert.match(f.node('diagTraceRich').innerHTML, /MANUAL_CAPTCHA_TIMEOUT/);
+});
