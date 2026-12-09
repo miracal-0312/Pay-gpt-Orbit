@@ -370,6 +370,20 @@
     </section>
   </div>
 
+  <!-- 人机验证弹窗（第一界面强提醒） -->
+  <div id="captchaModal" class="result-modal captcha-modal" role="dialog" aria-modal="true" aria-labelledby="captchaModalTitle" aria-describedby="captchaModalDesc captchaModalCountdown" hidden>
+    <section class="result-card captcha-modal-card">
+      <span class="captcha-modal-badge">需要立即验证</span>
+      <h2 id="captchaModalTitle">请完成人机安全验证</h2>
+      <p id="captchaModalDesc">当前订阅订单触发了支付安全验证。请在有效期内点击下方按钮打开验证页面并完成验证，完成后返回本页等待自动刷新，无需重复提交卡密或 Session。</p>
+      <p id="captchaModalCountdown" class="captcha-countdown" role="status" aria-live="polite"></p>
+      <div class="captcha-modal-actions">
+        <a id="captchaModalLink" class="submit-btn captcha-modal-link" href="#" target="_blank" rel="noopener noreferrer">立即前往人机验证 ↗</a>
+        <button id="captchaModalClose" type="button" class="secondary">我已完成验证 / 暂不处理</button>
+      </div>
+    </section>
+  </div>
+
   <!-- 目标账号确认弹窗 -->
   <dialog id="accountConfirmModal" class="account-confirm-modal" aria-labelledby="accountConfirmTitle" aria-describedby="accountConfirmDescription accountConfirmEmail accountConfirmPlan accountConfirmHint">
     <section class="result-card">

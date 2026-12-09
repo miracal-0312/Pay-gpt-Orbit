@@ -211,7 +211,7 @@ app.post('/api/cdk/orbitcard/status', async (req, res, next) => {
         const latest = await store.getOrbitcardTaskByCdk(cdk);
         const same = latest?.job_key === task.job_key;
         const data = publicOrder(latest || task), closed = data.business_status === 'closed';
-        res.json({ success: result.success, data, message: result.error,
+        res.json({ success: result.success, data, message: result.error, server_now: Date.now(),
             retry_after_ms: Math.max(result.retryAfterMs || 0, result.waitMs || 0), stop_tracking: closed || result.stopTracking,
             captcha: !closed && same ? result.applied ? result.captcha : activeChallenges.get(task.job_key) || null : null });
     } catch (error) { next(error); }

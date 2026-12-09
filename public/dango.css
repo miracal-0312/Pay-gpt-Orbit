@@ -1107,3 +1107,50 @@ button.secondary:disabled { opacity: 0.55; cursor: not-allowed; }
   transition: transform 0.15s ease;
 }
 .modal-primary-btn:hover { filter: brightness(1.04); transform: translateY(-1px); }
+
+/* 人机验证第一界面弹窗 */
+.captcha-modal {
+  z-index: 70;
+}
+
+.captcha-modal-card {
+  border-color: var(--yellow-mid);
+  background: linear-gradient(180deg, #fffdf6 0%, #fffaf2 100%);
+}
+
+.captcha-modal-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--yellow-light);
+  border: 1.5px solid var(--yellow-dark);
+  color: #8c5a10;
+  font-size: 12px;
+  font-weight: 800;
+  margin-bottom: 10px;
+}
+
+.captcha-countdown {
+  display: inline-block;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: var(--pink-light);
+  border: 1.5px dashed var(--pink-dark);
+  color: #b8425c !important;
+  font-weight: 800;
+  font-size: 13px !important;
+}
+.captcha-countdown:empty { display: none; }
+
+.captcha-modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.captcha-modal-link {
+  text-decoration: none;
+  text-align: center;
+}

@@ -84,6 +84,7 @@ async function request(cfg, operation, body = {}, idempotencyKey = '') {
             code: platformCode, requestError, retryAfterMs });
         record('request_finished', { http_status: response.status, platform_code: platformCode,
             card_response: ['getCardList', 'cardDetail'].includes(operation) ? cardResponseShape(envelope?.data) : undefined,
+            captcha_meta: operation === 'getSubscription' ? captchaMeta(envelope?.data) : undefined,
             success, order: summary(envelope?.data), request_error: requestError,
             error_action: disposition?.action, retry_after_ms: retryAfterMs });
         return { success, status: response.status, code: platformCode, data: envelope?.data,
@@ -205,6 +206,22 @@ function captcha(data) {
     if (data?.stage !== 'awaiting_captcha' || cap?.status !== 'pending' || Date.parse(cap.expires_at) <= Date.now() || !Number.isFinite(Date.parse(cap?.expires_at))) return null;
     try { if (new URL(cap.url).protocol !== 'https:') return null; } catch (_) { return null; }
     return { id: cap.id, url: cap.url, expires_at: cap.expires_at };
+}
+
+function captchaMeta(data) {
+    if (data?.stage !== 'awaiting_captcha' && data?.captcha == null) return undefined;
+    const cap = data?.captcha;
+    const parsedExpiry = typeof cap?.expires_at === 'string' ? Date.parse(cap.expires_at) : NaN;
+    let urlValid = false;
+    try { urlValid = typeof cap?.url === 'string' && new URL(cap.url).protocol === 'https:'; } catch (_) {}
+    return {
+        present: Boolean(cap && typeof cap === 'object'),
+        status: typeof cap?.status === 'string' ? cap.status.slice(0, 32) : null,
+        has_url: typeof cap?.url === 'string' && cap.url.length > 0,
+        url_valid: urlValid,
+        expires_at: Number.isFinite(parsedExpiry) ? cap.expires_at.slice(0, 40) : null,
+        valid: Boolean(captcha(data))
+    };
 }
 
 async function testConnection(cfg) {

@@ -174,17 +174,93 @@ function showRedeemStep(step) {
         else item.removeAttribute('aria-current');
     }
 }
-function clearChallenge() { clearTimeout(expiryTimer); $('captchaBox').replaceChildren(); }
-function challenge(value) {
-    clearChallenge();
-    if (!value || !Number.isFinite(Date.parse(value.expires_at))) return;
-    const remaining = Date.parse(value.expires_at) - Date.now();
-    let url; try { url = new URL(value.url); } catch (_) { return; }
-    if (url.protocol !== 'https:' || remaining <= 0) return;
-    const link = document.createElement('a');
-    link.className = 'button'; link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
-    link.textContent = '打开人机验证'; $('captchaBox').append(link);
+let activeChallengeKey = '', activeChallengeUrl = '', activeChallengeDeadline = 0, countdownTimer = null, captchaReturnFocus;
+const shownChallenges = new Set();
+const baseDocumentTitle = typeof document.title === 'string' ? document.title : '';
+function formatRemaining(ms) {
+    const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+function stopCaptchaCountdown() {
+    if (countdownTimer != null && typeof clearInterval === 'function') clearInterval(countdownTimer);
+    countdownTimer = null;
+}
+function updateCaptchaCountdown() {
+    const el = $('captchaModalCountdown');
+    if (!el) return;
+    if (!activeChallengeDeadline) { el.textContent = ''; return; }
+    const remaining = activeChallengeDeadline - Date.now();
+    el.textContent = remaining <= 0 ? '当前验证链接已过期，正在获取最新状态...' : `剩余有效时间：${formatRemaining(remaining)}`;
+}
+function closeCaptchaModal() {
+    const modal = $('captchaModal');
+    if (modal) modal.hidden = true;
+    captchaReturnFocus?.focus?.();
+    captchaReturnFocus = null;
+}
+function openCaptchaModal(urlHref) {
+    const modal = $('captchaModal');
+    const link = $('captchaModalLink');
+    if (!modal || !link) return;
+    link.href = urlHref;
+    updateCaptchaCountdown();
+    if (modal.hidden) captchaReturnFocus = document.activeElement;
+    modal.hidden = false;
+    link.focus?.();
+}
+if ($('captchaModalClose')) $('captchaModalClose').addEventListener('click', closeCaptchaModal);
+if ($('captchaModal')) {
+    $('captchaModal').addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); closeCaptchaModal(); }
+    });
+}
+function clearChallenge() {
+    clearTimeout(expiryTimer);
+    stopCaptchaCountdown();
+    activeChallengeKey = '';
+    activeChallengeUrl = '';
+    activeChallengeDeadline = 0;
+    $('captchaBox').replaceChildren();
+    const modal = $('captchaModal');
+    if (modal) modal.hidden = true;
+    const link = $('captchaModalLink');
+    if (link) link.href = '#';
+    if ($('captchaModalCountdown')) $('captchaModalCountdown').textContent = '';
+    if (baseDocumentTitle) document.title = baseDocumentTitle;
+}
+function challenge(value, serverNow) {
+    if (!value || !Number.isFinite(Date.parse(value.expires_at))) { clearChallenge(); return; }
+    const referenceNow = Number.isFinite(Number(serverNow)) ? Number(serverNow) : Date.now();
+    const remaining = Date.parse(value.expires_at) - referenceNow;
+    let url; try { url = new URL(value.url); } catch (_) { clearChallenge(); return; }
+    if (url.protocol !== 'https:' || remaining <= 0) { clearChallenge(); return; }
+    const challengeId = typeof value.id === 'string' && value.id.trim() ? value.id.trim() : url.href;
+    const key = `${activeOrderRef || activeJob || activeCdk}:${challengeId}`;
+    const sameChallenge = activeChallengeKey === key && activeChallengeUrl === url.href;
+    activeChallengeKey = key;
+    activeChallengeUrl = url.href;
+    activeChallengeDeadline = Date.now() + remaining;
+    clearTimeout(expiryTimer);
     expiryTimer = setTimeout(clearChallenge, remaining);
+    if (!sameChallenge || !$('captchaBox').children?.length) {
+        $('captchaBox').replaceChildren();
+        const link = document.createElement('a');
+        link.className = 'button'; link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        link.textContent = '打开人机验证'; $('captchaBox').append(link);
+    }
+    const modalLink = $('captchaModalLink');
+    if (modalLink) modalLink.href = url.href;
+    updateCaptchaCountdown();
+    if (!countdownTimer && typeof setInterval === 'function') {
+        countdownTimer = setInterval(updateCaptchaCountdown, 1000);
+    }
+    if (baseDocumentTitle) document.title = `【请完成人机验证】${baseDocumentTitle}`;
+    if (!shownChallenges.has(key)) {
+        shownChallenges.add(key);
+        openCaptchaModal(url.href);
+    }
 }
 const shownResults = new Set();
 let resultReturnFocus;
@@ -302,7 +378,7 @@ async function refresh(auto = false, expected = generation) {
         if (pollFailures) delay = Math.max(delay, Math.min(60000, 5000 * 2 ** pollFailures));
         if (data.data && !display(data.data)) auto = false;
         if (!data.success) { clearChallenge(); message(data.message || '查询暂不可用，卡密仍保持原状态'); if (data.stop_tracking) auto = false; }
-        if (data.success) challenge(data.captcha);
+        if (data.success) challenge(data.captcha, data.server_now);
     } catch (error) { if (expected === generation) { clearChallenge(); message(`${error.message}。请保留原卡密并继续查询。`, 'error'); pollFailures = Math.min(pollFailures + 1, 4); } delay = Math.min(60000, 5000 * 2 ** pollFailures); }
     finally {
         busy = false; $('refreshBtn').disabled = false;
@@ -319,7 +395,7 @@ $('cdkInput').addEventListener('input', () => {
     highlightPlan('');
     showRedeemStep(1);
     closeResult();
-    generation++; clearTimeout(timer); clearChallenge(); activeCdk = ''; activeJob = ''; activePlanLabel = ''; trackingQueued = false;
+    generation++; clearTimeout(timer); shownChallenges.clear(); clearChallenge(); activeCdk = ''; activeJob = ''; activePlanLabel = ''; trackingQueued = false;
     $('redeemForm').hidden = true; $('refreshBtn').hidden = true; $('retryBtn').hidden = true; $('progressBox').hidden = true;
     $('sessionInput').value = '';
     setOrderReference(''); $('trackingHint').textContent = ''; $('planInfo').textContent = ''; message('');
@@ -330,7 +406,7 @@ async function verifyCurrentCdk(event) {
     resetAccountConfirmation();
     clearGuidance();
     verifying = true;
-    const current = ++generation; clearTimeout(timer); clearChallenge(); activeJob = '';
+    const current = ++generation; clearTimeout(timer); shownChallenges.clear(); clearChallenge(); activeJob = '';
     const cdk = $('cdkInput').value.trim();
     $('cdkInput').value = cdk;
     $('verifyBtn').disabled = true; $('retryBtn').disabled = true;

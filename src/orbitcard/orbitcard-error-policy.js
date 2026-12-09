@@ -107,7 +107,7 @@ function classifyFailure(snapshot) {
     if (/^(?:(?:invalid|expired|missing|revoked|unauthorized)_(?:session|access_token|session_token|cookie)|(?:session|access_token|session_token|login|cookie)_(?:invalid|expired|missing|revoked|failed|required|unauthorized))$/.test(code)) return result('session', snapshot);
     if (/^(?:(?:account|subscription|billing|eligibility|purchase|upgrade)_(?:invalid|restricted|blocked|suspended|disabled|ineligible|not_eligible|not_supported|already_exists|already_active|unpaid|past_due)|(?:already_subscribed|subscription_exists|unpaid_invoice|invoice_unpaid|ineligible_account))$/.test(code)) return result('account', snapshot);
     if (/^(?:(?:unsupported|invalid|missing)_(?:plan|region|configuration)|(?:plan|region|configuration)_(?:unsupported|invalid|missing|not_configured|not_supported)|(?:max_service_fee_exceeded|api_key_invalid|api_key_missing|permission_denied|authorization_required))$/.test(code)) return result('parameters', snapshot);
-    if (/^(?:captcha|verification|authentication_challenge)(?:_(?:required|failed|expired|timeout|pending))?$/.test(code)) return result('captcha', snapshot);
+    if (/^(?:manual_)?(?:captcha|verification|authentication_challenge)(?:_(?:required|failed|expired|timeout|pending))?$/.test(code)) return result('captcha', snapshot);
     if (/^(?:network_error|request_timeout|upstream_timeout|timeout|connection_error|service_unavailable|rate_limit_exceeded|too_many_requests|relay_[a-z_]+)$/.test(code)) return result('network', snapshot);
 
     // Explicit non-card context takes precedence over ambiguous card wording.

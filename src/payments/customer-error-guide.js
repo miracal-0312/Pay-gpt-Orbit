@@ -122,6 +122,20 @@ function buildCustomerGuidance(task = {}, order = {}) {
         };
     }
 
+    if (category === 'verification' || category === 'captcha') {
+        return {
+            category: 'captcha',
+            title: '人机安全验证超时或未完成',
+            summary: '本次订单在规定时间内未能完成人机安全验证，导致充值失败；卡密状态已受保护，请勿重复提交其他卡密。',
+            steps: [
+                '如页面提示卡密已释放，可点击「重新验证并继续充值」并在验证弹窗出现后及时完成验证',
+                '如卡密处于售后锁定状态，请复制订单号联系客服核对处理'
+            ],
+            can_self_fix: false,
+            need_support: state === 'support_locked'
+        };
+    }
+
     if (category === 'card') {
         return {
             category: 'card',
@@ -204,6 +218,7 @@ function resolveCategory(failurePolicy, apiPolicy, message = '') {
     const text = String(message || '');
     if (/Session|登录状态|访问令牌|重新登录/i.test(text)) return 'session';
     if (/已有订阅|无购买资格|账单|订阅渠道|账号资格/i.test(text)) return 'account';
+    if (/人机验证|安全验证|captcha/i.test(text)) return 'verification';
     if (/支付卡故障|拒付|卡片不可用|换卡/i.test(text)) return 'card';
     if (/繁忙|上限|受限|排队/i.test(text)) return 'capacity';
     if (/暂未开放|维护|套餐不支持|配置/i.test(text)) return 'configuration';

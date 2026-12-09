@@ -34,6 +34,14 @@ test('Orbitcard failure codes map to brand-safe actionable customer guidance', (
     assert.equal(captchaGuide.category, 'captcha');
     assert.equal(captchaGuide.can_self_fix, true);
 
+    const captchaTimeoutGuide = buildCustomerGuidance(
+        { status: 'failed', orbitcard_state: 'support_locked' },
+        { failureCode: 'MANUAL_CAPTCHA_TIMEOUT', failureMessage: '支付安全验证未能完成' }
+    );
+    assert.equal(captchaTimeoutGuide.category, 'captcha');
+    assert.equal(captchaTimeoutGuide.need_support, true);
+    assert.match(captchaTimeoutGuide.title, /人机安全验证/);
+
     const capacityGuide = buildCustomerGuidance(
         { status: 'failed', orbitcard_state: 'rejected' },
         { platform_code: 59016, http_status: 429 }

@@ -106,11 +106,12 @@ test('known card failures permit bounded card replacement classification', () =>
 test('Session, account and configuration failures override misleading card text and never use another card', () => {
     for (const failureCode of ['session_expired', 'invalid_session', 'accessTokenExpired', 'cookie_invalid',
         '40027', '59004', 'account_restricted', 'already_subscribed', 'unpaid_invoice', 'plan_not_supported',
-        'permission_denied', 'max_service_fee_exceeded', 'captcha_required', 'relay_timeout']) {
+        'permission_denied', 'max_service_fee_exceeded', 'captcha_required', 'MANUAL_CAPTCHA_TIMEOUT', 'relay_timeout']) {
         const policy = classifyFailure(failed({ failureCode, failureMessage: 'card declined during payment' }));
         assert.equal(policy.automaticRetry, false, failureCode);
         assert.equal(policy.disableCard, false, failureCode);
     }
+    assert.equal(classifyFailure(failed({ failureCode: 'MANUAL_CAPTCHA_TIMEOUT' })).category, 'verification');
     for (const failureMessage of ['Session 已失效，card declined', 'account has insufficient funds',
         '平台账户余额不足，卡片不可用', 'Session invalid: payment method declined']) {
         const policy = classifyFailure(failed({ failureMessage }));

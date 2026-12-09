@@ -333,9 +333,62 @@ test('unconfirmed queries and transport errors remove stale captcha links', asyn
         const f = setup();
         vm.runInContext("challenge({url:'https://example.test/verify',expires_at:new Date(Date.now()+60000).toISOString()})", f.context);
         assert.equal(f.node('captchaBox').children.length, 1);
+        assert.equal(f.node('captchaModal').hidden, false);
         f.respond(response); await f.refresh();
         assert.equal(f.node('captchaBox').children.length, 0);
+        assert.equal(f.node('captchaModal').hidden, true);
     }
+});
+
+test('captcha pops up once per challenge id, survives client clock skew via server_now, avoids DOM thrashing, and re-opens on new challenge id', async () => {
+    const f = setup();
+    f.node('captchaModal').hidden = true;
+    const serverNow = Date.now() - 10 * 60 * 1000; // simulate client clock 10 minutes ahead of server
+    const expiresAt = new Date(serverNow + 300000).toISOString();
+    const firstChallenge = { id: 'cap-1', url: 'https://verify.example.test/task/1#ticket=abc', expires_at: expiresAt };
+    f.respond({
+        success: true,
+        server_now: serverNow,
+        captcha: firstChallenge,
+        data: { provider: 'orbitcard', jobKey: 'job-1', order_id: 'APT-1', status: 'running', progress: 52, message: '请完成人机验证' }
+    });
+    await f.refresh();
+    assert.equal(f.node('captchaModal').hidden, false, 'first captcha round must pop up on first screen even when client clock is fast');
+    assert.equal(f.node('captchaModalLink').href, firstChallenge.url);
+    assert.match(f.node('captchaModalCountdown').textContent, /05:00/);
+    assert.equal(f.node('captchaBox').children.length, 1);
+    const firstInlineLink = f.node('captchaBox').children[0];
+
+    // User closes the modal; subsequent poll with same id must NOT re-open modal or rebuild inline link
+    f.node('captchaModalClose').handlers.click();
+    assert.equal(f.node('captchaModal').hidden, true);
+    await f.refresh();
+    assert.equal(f.node('captchaModal').hidden, true, 'same captcha id must not repeatedly re-open dismissed modal');
+    assert.equal(f.node('captchaBox').children[0], firstInlineLink, 'same captcha id must not destroy and recreate inline link');
+
+    // A second challenge round with a new id MUST replace the URL and pop up again
+    const secondChallenge = { id: 'cap-2', url: 'https://verify.example.test/task/2#ticket=xyz', expires_at: new Date(serverNow + 360000).toISOString() };
+    f.respond({
+        success: true,
+        server_now: serverNow,
+        captcha: secondChallenge,
+        data: { provider: 'orbitcard', jobKey: 'job-1', order_id: 'APT-1', status: 'running', progress: 55, message: '请完成人机验证' }
+    });
+    await f.refresh();
+    assert.equal(f.node('captchaModal').hidden, false, 'new captcha id must pop up again');
+    assert.equal(f.node('captchaModalLink').href, secondChallenge.url);
+    assert.equal(f.node('captchaBox').children[0].href, secondChallenge.url);
+
+    // Clearing captcha (e.g. submitted or completed) closes the modal
+    f.respond({
+        success: true,
+        server_now: serverNow + 5000,
+        captcha: null,
+        data: { provider: 'orbitcard', jobKey: 'job-1', order_id: 'APT-1', status: 'running', progress: 60, message: 'Orbitcard 正在处理订阅...' }
+    });
+    await f.refresh();
+    assert.equal(f.node('captchaModal').hidden, true);
+    assert.equal(f.node('captchaBox').children.length, 0);
 });
 
 test('manual refresh continues automatic polling and terminal results stop it', async () => {
