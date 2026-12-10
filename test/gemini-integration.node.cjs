@@ -442,3 +442,105 @@ test('Gemini allowedRegions config, upstream forwarding, and REGION_LOCKED class
     assert.match(classified.errorMessage, /BR/);
     assert.equal(isCardRelatedFailure(regionLockedOrder, classified.errorMessage), false);
 });
+
+test('Gemini card bridge reads cards:sensitive BEFORE funding and aborts without funding on permission error', async () => {
+    const geminiCfg = { funding_mode: 'diff', plan_prices: { gemini_pro: '20.00' }, funding_buffer_usd: '0.00' };
+    const orbitCfg = { base_url: 'https://orbitcard.cc', api_key: 'k' };
+    const managedRow = {
+        card_id: 20639848, last4: '4321', provider_status: 'ACTIVE', currency: 'USD',
+        balance: '9.15', successful_order_count: 1, active_job: null, disabled_at: null, retirement_key: null
+    };
+
+    // Case 1: Happy path — cardDetailSensitive MUST run before ensureCardFunded, and billing_address/holder map cleanly
+    const callOrder = [];
+    const bridgeOk = createGeminiCardBridge({
+        store: {
+            getGptApiConfig: async () => orbitCfg,
+            withCardAllocationLock: async (_baseUrl, fn) => fn({
+                syncCards: async () => {},
+                disableExhaustedCards: async () => {},
+                listCards: async () => [managedRow],
+                reserveCardForExternal: async () => ({ ...managedRow })
+            }),
+            settleExternalCardUse: async () => {}
+        },
+        cardsApi: {
+            listCards: async () => [{ card_id: 20639848, provider_status: 'ACTIVE', currency: 'USD', balance_amount: '9.15', last4: '4321' }],
+            cardDetailsInBatches: async () => [{ card_id: 20639848, provider_status: 'ACTIVE', currency: 'USD', balance_amount: '9.15', last4: '4321' }],
+            cardDetailSensitive: async () => {
+                callOrder.push('cardDetailSensitive');
+                return {
+                    card_id: 20639848,
+                    last4: '4321',
+                    provider_status: 'ACTIVE',
+                    balance_amount: '9.15',
+                    sensitive: {
+                        number: '4111111111114321',
+                        exp: '08/29',
+                        cvv: '321',
+                        holder: 'ALICE SMITH',
+                        billing: {
+                            address_line_one: '123 Orbit Way',
+                            city: 'Tokyo',
+                            state: 'TY',
+                            country: 'JP',
+                            post_code: '10001'
+                        }
+                    }
+                };
+            }
+        },
+        fundingService: {
+            ensureCardFunded: async ({ card }) => {
+                callOrder.push('ensureCardFunded');
+                assert.equal(card.balance_amount, '9.15');
+                return { funded: true, fundingMode: 'diff', fundingKey: 'gf-1', amount: '10.85', targetBalance: '20.00', card };
+            }
+        }
+    });
+
+    const prepared = await bridgeOk.allocateAndPrepareCard({
+        orderNo: 'GM-ORDER-1', attemptNo: 1, planType: 'gemini_pro', countryCode: 'JP', geminiCfg
+    });
+    assert.deepEqual(callOrder, ['cardDetailSensitive', 'ensureCardFunded']);
+    assert.equal(prepared.cardPayload.holder, 'ALICE SMITH');
+    assert.equal(prepared.cardPayload.address1, '123 Orbit Way');
+    assert.equal(prepared.cardPayload.postal, '10001');
+
+    // Case 2: cardDetailSensitive fails (e.g. 403 missing scope) -> ensureCardFunded MUST NOT run, lock released
+    let fundingCalls = 0;
+    const releasedJobs = [];
+    const bridgeFail = createGeminiCardBridge({
+        store: {
+            getGptApiConfig: async () => orbitCfg,
+            withCardAllocationLock: async (_baseUrl, fn) => fn({
+                syncCards: async () => {},
+                disableExhaustedCards: async () => {},
+                listCards: async () => [managedRow],
+                reserveCardForExternal: async () => ({ ...managedRow })
+            }),
+            settleExternalCardUse: async (jobKey, opts) => { releasedJobs.push({ jobKey, opts }); }
+        },
+        cardsApi: {
+            listCards: async () => [{ card_id: 20639848, provider_status: 'ACTIVE', currency: 'USD', balance_amount: '9.15', last4: '4321' }],
+            cardDetailsInBatches: async () => [{ card_id: 20639848, provider_status: 'ACTIVE', currency: 'USD', balance_amount: '9.15', last4: '4321' }],
+            cardDetailSensitive: async () => {
+                const err = new Error('Orbitcard 密钥、出口 IP 或接口权限不足，请联系管理员检查配置');
+                err.status = 403;
+                throw err;
+            }
+        },
+        fundingService: {
+            ensureCardFunded: async () => { fundingCalls++; }
+        }
+    });
+
+    await assert.rejects(
+        () => bridgeFail.allocateAndPrepareCard({ orderNo: 'GM-ORDER-2', attemptNo: 1, planType: 'gemini_pro', countryCode: 'JP', geminiCfg }),
+        /权限不足/
+    );
+    assert.equal(fundingCalls, 0);
+    assert.equal(releasedJobs.length, 1);
+    assert.equal(releasedJobs[0].opts.outcome, 'released');
+    assert.equal(releasedJobs[0].opts.disableCard, false);
+});

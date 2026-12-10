@@ -27,10 +27,10 @@ function createGeminiCardBridge({ store, cardsApi, fundingService, audit = () =>
             cvv: sensitive.cvv,
             holder: (sensitive.holder || fallback.holder).slice(0, 64),
             country: cardCountry,
-            address1: String(billing.address1 || billing.street || billing.line1 || fallback.address1).slice(0, 128),
+            address1: String(billing.address1 || billing.address_line_one || billing.addressLine1 || billing.street || billing.line1 || fallback.address1).slice(0, 128),
             city: String(billing.city || fallback.city).slice(0, 64),
             region: String(billing.region || billing.state || billing.province || fallback.region).slice(0, 64),
-            postal: String(billing.postal || billing.postal_code || billing.zip || billing.zip_code || fallback.postal).slice(0, 32)
+            postal: String(billing.postal || billing.postal_code || billing.post_code || billing.postCode || billing.zip || billing.zip_code || fallback.postal).slice(0, 32)
         };
     }
 
@@ -136,21 +136,28 @@ function createGeminiCardBridge({ store, cardsApi, fundingService, audit = () =>
             throw new GeminiFundingError(reason, 'NO_ELIGIBLE_CARD');
         }
 
-        // Phase 2: Outside allocation lock, run independent Gemini funding + in-memory sensitive read.
+        // Phase 2: Outside allocation lock, verify cards:sensitive permission & read plaintext card
+        // details in memory FIRST, then run independent Gemini funding only after card data is obtained.
         try {
+            const sensitiveDetail = await cardsApi.cardDetailSensitive({ ...orbitCfg, auditJobKey: jobKey }, reserved.card_id);
+            if (sensitiveDetail.provider_status !== 'ACTIVE') {
+                throw new GeminiFundingError('卡片状态已变更为不可用，停止提交支付', 'GEMINI_CARD_INACTIVE');
+            }
+            const cardPayload = buildUpstreamCardPayload(sensitiveDetail.sensitive, countryCode);
+            const cardForFunding = {
+                ...reserved,
+                last4: sensitiveDetail.last4 || reserved.last4 || '',
+                provider_status: sensitiveDetail.provider_status,
+                balance_amount: sensitiveDetail.balance_amount ?? reserved.balance_amount
+            };
             const funding = await fundingService.ensureCardFunded({
                 orbitCfg,
                 geminiCfg,
                 orderNo,
                 jobKey,
                 planType,
-                card: reserved
+                card: cardForFunding
             });
-            const sensitiveDetail = await cardsApi.cardDetailSensitive({ ...orbitCfg, auditJobKey: jobKey }, reserved.card_id);
-            if (sensitiveDetail.provider_status !== 'ACTIVE') {
-                throw new GeminiFundingError('卡片状态已变更为不可用，停止提交支付', 'GEMINI_CARD_INACTIVE');
-            }
-            const cardPayload = buildUpstreamCardPayload(sensitiveDetail.sensitive, countryCode);
             audit({
                 jobKey,
                 source: 'gemini',

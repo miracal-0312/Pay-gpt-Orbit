@@ -264,7 +264,7 @@ function extractSensitiveFields(row = {}) {
     }
     if (!exp) {
         const expCandidates = [
-            source.expiry, source.exp, source.expire_date, source.expiration_date, source.expiry_date, source.valid_thru, source.expDate
+            source.expire, source.expiry, source.exp, source.expire_date, source.expiration_date, source.expiry_date, source.valid_thru, source.expDate
         ];
         for (const candidate of expCandidates) {
             const text = String(candidate || '').trim();
@@ -283,7 +283,11 @@ function extractSensitiveFields(row = {}) {
             }
         }
     }
-    const holder = String(source.cardholder_name || source.cardholderName || source.holder_name || source.holder || source.name_on_card || '').trim();
+    const combinedName = [source.first_name ?? source.firstName, source.last_name ?? source.lastName]
+        .map(v => String(v || '').trim()).filter(Boolean).join(' ');
+    const holder = String(
+        source.cardholder_name || source.cardholderName || source.holder_name || source.holder || source.name_on_card || combinedName || ''
+    ).trim();
     const billing = source.billing_address && typeof source.billing_address === 'object' ? source.billing_address
         : source.billingAddress && typeof source.billingAddress === 'object' ? source.billingAddress
         : source.address && typeof source.address === 'object' ? source.address : null;

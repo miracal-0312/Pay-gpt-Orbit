@@ -710,4 +710,9 @@ document.addEventListener('click', (e) => {
   applyPortalTheme(localStorage.getItem('portal_theme_v2') || 'light');
   loadPublicConfig();
   detectExtension();
+  const recheckIfDisconnected = () => {
+    if (!state.extConnected && !document.hidden) detectExtension();
+  };
+  document.addEventListener('visibilitychange', recheckIfDisconnected);
+  window.addEventListener('focus', recheckIfDisconnected);
 })();

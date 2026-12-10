@@ -258,7 +258,14 @@ test('the card bridge keeps the reservation on an unresolved top-up and waits on
     };
     const bridge = createGeminiCardBridge({
         store,
-        cardsApi: { listCards: async () => [card], cardDetailsInBatches: async () => [card] },
+        cardsApi: {
+            listCards: async () => [card],
+            cardDetailsInBatches: async () => [card],
+            cardDetailSensitive: async () => ({
+                ...card,
+                sensitive: { number: '4111111111110101', exp: '08/29', cvv: '123', holder: 'TEST', billing: null }
+            })
+        },
         fundingService: { ensureCardFunded: async () => { throw Object.assign(new Error('unknown'), { code: 'GEMINI_FUNDING_UNKNOWN', unresolved: true }); } },
         sleep: async () => {}
     });
