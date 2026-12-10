@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Gemini AI 自助兑换中心</title>
   <link rel="icon" type="image/png" href="/assets/cats/cat-logo.png">
-  <link rel="stylesheet" href="/assets/portal.css?v=2.1.0">
+  <link rel="stylesheet" href="/assets/portal.css?v=2.2.0">
 </head>
 <body>
   <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
@@ -176,6 +176,11 @@
                 <button class="auth-tab" data-auth-mode="cookie" type="button">🍪 手动粘贴 Cookie</button>
               </div>
 
+              <div class="preauth-tip">
+                <span class="preauth-tip-badge">成功率提示</span>
+                <span>推送前请先在当前浏览器打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">payments.google.com ↗</a> 确认无「Verify it's you」身份验证提示，且请勿在浏览器无痕模式下操作。</span>
+              </div>
+
               <!-- 模式 A：浏览器扩展一键扫描与推送 -->
               <div id="auth-panel-ext" class="auth-panel">
                 <div class="ext-status-card" id="ext-card">
@@ -237,31 +242,39 @@
         <summary class="precheck-summary">
           <div class="precheck-head">
             <span class="precheck-paw" aria-hidden="true">🐾</span>
-            <strong>兑换必读 · 充值说明与避坑提示</strong>
-            <span class="muted precheck-sub">全自动充值，如遇异常失败请联系客服处理</span>
+            <strong>兑换必读 · 充值前自检与避坑指南</strong>
+            <span class="muted precheck-sub">全自动匹配地区与卡池，失败自动退回 CDK，如遇异常可按下方步骤 1 分钟自救</span>
           </div>
           <span class="precheck-chevron" aria-hidden="true">⌃</span>
         </summary>
         <div class="precheck-body">
-          <div class="precheck-grid">
+          <div class="precheck-grid precheck-grid-3">
             <div class="precheck-block">
-              <h4>🐾 1. 充值方式与账号要求</h4>
+              <h4>🐾 1. 兑换前准备与账号要求</h4>
               <ul class="precheck-list">
-                <li><strong>电脑端 Chrome / Edge</strong>：点击右上角下载并安装配套浏览器插件；打开 <a href="https://www.google.com/" target="_blank" rel="noopener">google.com</a> 登录目标谷歌账号后，验证 CDK 并在第 2 步通过右上角插件点击「推送选中账号」即可自动绑定（也支持手动粘贴 Cookie）。</li>
-                <li><strong>会员不可覆盖</strong>：目标谷歌账号当前不能已有生效中的 Google AI（Gemini）/ Google One 会员订阅。</li>
-                <li><strong>清理旧付款卡</strong>：账号里若已绑定其他付款卡可能导致无法充值，请先在谷歌账号「付款和订阅」中移除后再兑换。</li>
-                <li><strong>个别账号拒付</strong>：如遇风控拒付可重试 1–2 次；多次失败请更换谷歌账号充值。</li>
-                <li><strong>Antigravity 资格说明</strong>：不保证开通后可使用 Antigravity，相关权限由 Google 按账号资格独立判定。</li>
+                <li><strong>电脑端 Chrome / Edge</strong>：点击右上角下载并安装 <strong>Hajimi</strong> 猫咪插件（不要使用无痕模式），在浏览器正常登录目标 <a href="https://www.google.com/" target="_blank" rel="noopener">google.com</a> 账号后验证 CDK 即可一键推送。</li>
+                <li><strong>自动匹配地区</strong>：无需手动选择国家，后台将自动为您的账号匹配最优开通通道。</li>
+                <li><strong>会员不可覆盖</strong>：目标账号当前不能已有生效中的 Google AI（Gemini）/ Google One 订阅。</li>
+                <li><strong>清理旧付款卡</strong>：若账号已绑定其他旧卡，建议先在「付款和订阅」中移除后再提交。</li>
+                <li><strong>Antigravity 资格说明</strong>：是否支持 Antigravity 由 Google 按账号资格独立判定。</li>
               </ul>
             </div>
             <div class="precheck-block">
-              <h4>🐾 2. 提示「有支付资料限制兑换」处理步骤</h4>
+              <h4>🛡️ 2. 预防「Verify it's you / 身份验证」拦截</h4>
               <ol class="precheck-steps">
-                <li>浏览器打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">https://payments.google.com/</a>（登录要兑换的 Google 账号）；</li>
-                <li>点击顶部菜单的 <strong>「设置（Settings）」</strong>；</li>
+                <li>推送前先打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">payments.google.com</a> 与 <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">账号安全中心</a>；</li>
+                <li>若页面弹出 <strong>「Verify it's you / 验证您的身份」</strong> 或「新设备安全提醒」，先手动完成验证并点击 <strong>「是我本人」</strong>；</li>
+                <li>验证通过后回到本页，点击 <strong>Hajimi</strong> 插件重新推送<strong>最新登录态</strong>提交即可；</li>
+                <li>若提示发卡行 3DS 验证（自动引擎无法人工点击），系统会自动退回 CDK 且不扣款，可直接重试或联系客服。</li>
+              </ol>
+            </div>
+            <div class="precheck-block">
+              <h4>🌍 3. 提示「支付资料限制 / 锁区」处理步骤</h4>
+              <ol class="precheck-steps">
+                <li>浏览器打开 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">Google 付款资料设置</a>（登录要兑换的账号）；</li>
                 <li>滑到页面最底部，点击 <strong>「关闭付款资料（Close payments profile）」</strong>；</li>
-                <li>验证密码、任选一个原因并确认关闭（如顶部有多个付款资料，请逐个关闭）；</li>
-                <li>关闭完成后，回到 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新页面，重新推送账号提交即可。</li>
+                <li>验证密码、任选一个原因并确认关闭（顶部若有多个付款资料，请逐个关闭）；</li>
+                <li>完成后打开 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新一次，回到本页重新推送账号提交即可。</li>
               </ol>
             </div>
           </div>
@@ -293,30 +306,52 @@
         <div class="section-cat-head">
           <img src="/assets/cats/cat-step2.png" alt="" class="section-cat-img">
           <div>
-            <h2>自助兑换使用指南</h2>
-            <p class="muted">三步全自动完成激活，无需提供 Google 密码，安全快捷。</p>
+            <h2>自助兑换完整使用指南（升级版）</h2>
+            <p class="muted">无需提供 Google 密码 · 一单一会话 · 后台自动匹配地区与共享卡池 · 失败自动退回 CDK。</p>
           </div>
         </div>
+
+        <h3 class="guide-section-title">🚀 一、四步完成全自动开通</h3>
         <div class="guide-grid">
           <div class="guide-item">
             <div class="guide-num">01</div>
-            <h3>准备有效 Google 账号与 CDK</h3>
-            <p>确认您的 Google 账号可正常登录 Google One，且当前没有冲突的未取消订阅。准备好您购买的 CDK 兑换码。</p>
+            <h3>账号自检（大幅提升一次成功率）</h3>
+            <p>确认目标 Google 账号当前没有生效中的 Google AI / Google One 订阅。先打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">payments.google.com</a>，如提示「Verify it's you」或安全提醒请先完成确认。</p>
           </div>
           <div class="guide-item">
             <div class="guide-num">02</div>
-            <h3>安装插件或导出 Cookie</h3>
-            <p>推荐使用配套浏览器插件一键同步登录态（自动过滤敏感字段、一单一用）。如不方便装插件，也可用 Cookie-Editor 导出 <code>google.com</code> 的 JSON Cookie 粘贴导入。</p>
+            <h3>安装 Hajimi 猫咪插件（或准备 Cookie）</h3>
+            <p>点击顶部「下载插件」解压 <code>Hajimi.zip</code> → 浏览器打开 <code>chrome://extensions/</code>（Edge 打开 <code>edge://extensions/</code>）→ 开启右上角「开发者模式」→ 点击「加载已解压的扩展程序」选中解压目录（<strong>请勿在无痕模式使用</strong>）。</p>
           </div>
           <div class="guide-item">
             <div class="guide-num">03</div>
-            <h3>自动调度地区与卡池开通</h3>
-            <p>提交后系统会自动按所选国家地区匹配对应出口与支付卡，全自动完成 Google Payments 资料与订阅激活，通常耗时 20–90 秒。</p>
+            <h3>验证 CDK 并一键推送登录态</h3>
+            <p>在兑换页输入 CDK 验证进入第 2 步，系统会自动分配一次性会话位。点击页内「扫描已登录账号 → 一键授权」或点开右上角猫咪图标点击「推送选中账号」，无需手动选区。</p>
           </div>
           <div class="guide-item">
             <div class="guide-num">04</div>
-            <h3>失败自动保护机制</h3>
-            <p>若因临时网络或通道原因开通失败，系统开启自动退回后将立即解锁您的 CDK，您可直接重试或联系售后处理。</p>
+            <h3>自动匹配地区与卡池完成激活</h3>
+            <p>提交后后台自动调度地区与支付卡，通常 20–90 秒内完成激活。若遇异常失败，CDK 将自动退回，可直接在订单卡片点击「使用原 CDK 重新兑换」重试。</p>
+          </div>
+        </div>
+
+        <h3 class="guide-section-title guide-section-gap">🛠️ 二、常见问题与 1 分钟自救手册</h3>
+        <div class="faq-grid">
+          <div class="faq-item">
+            <h4>Q1：提示「Verify it's you / 需要完成 Google 身份验证」怎么办？</h4>
+            <p>这是 Google 账号本身触发的安全风控（尚未扣款，也未消耗 CDK）。请先在当前浏览器访问 <a href="https://payments.google.com/" target="_blank" rel="noopener">payments.google.com</a> 和 <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">myaccount.google.com/security</a> 完成一次身份确认（安全告警点「是我本人」），然后刷新本页重推最新 Cookie 提交。</p>
+          </div>
+          <div class="faq-item">
+            <h4>Q2：提示「发卡行触发 3DS 验证」可以弹窗给用户点吗？</h4>
+            <p>不支持。自动开通引擎在服务端执行结账，无法将银行 3DS 页面透传到前台点击。遇到此类失败时系统已自动退回 CDK 且不扣款，请点击订单页的「使用原 CDK 重新兑换」重试，或联系客服协助处理。</p>
+          </div>
+          <div class="faq-item">
+            <h4>Q3：提示「账号锁区 / 付款资料限制」怎么解决？</h4>
+            <p>说明该 Google 账号绑定了不兼容地区的旧付款资料。请前往 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">付款资料设置</a> 滑到最底部点击「关闭付款资料」（若有多个需逐个关闭），再访问 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新一下，随后重新推送账号即可。</p>
+          </div>
+          <div class="faq-item">
+            <h4>Q4：提示「未检测到插件」或插件报错「SESSION_EXPIRED」？</h4>
+            <p>① 确保使用的是最新版 <code>Hajimi</code> 扩展且未开启无痕模式；② 若页面停留超过 15–30 分钟或刚重试过，会话位会过期失效，直接刷新本页（系统会自动清理旧地址参数），重新验证 CDK 进入第 2 步后再点击推送即可。</p>
           </div>
         </div>
       </div>
@@ -333,6 +368,6 @@
   </footer>
 
   <div id="toast-root" class="toast-root"></div>
-  <script src="/assets/portal.js?v=2.1.0"></script>
+  <script src="/assets/portal.js?v=2.2.0"></script>
 </body>
 </html>

@@ -544,3 +544,35 @@ test('Gemini card bridge reads cards:sensitive BEFORE funding and aborts without
     assert.equal(releasedJobs[0].opts.outcome, 'released');
     assert.equal(releasedJobs[0].opts.disableCard, false);
 });
+
+test('Gemini classifies CARD_FILL Verify it\'s you separately from bank 3DS without disabling healthy cards', () => {
+    const verifyOrder = {
+        status: 'FAILED',
+        outcome: {
+            code: 'CARD_NUMBER_FIELD_NOT_FOUND',
+            tag: '需要 3DS 验证',
+            reason: '发卡行触发 3DS 身份验证弹窗（Verify it\'s you），无法自动通过'
+        },
+        worker: { stage: 'CARD_FILL' }
+    };
+    const vClass = classifyUpstreamOrder(verifyOrder);
+    assert.equal(vClass.state, 'FAILED');
+    assert.equal(vClass.stage, 'VERIFY_IDENTITY');
+    assert.equal(vClass.errorCode, 'VERIFY_IDENTITY');
+    assert.match(vClass.errorMessage, /payments\.google\.com/);
+    assert.equal(isCardRelatedFailure(verifyOrder, vClass.errorMessage), false);
+
+    const bank3dsOrder = {
+        status: 'FAILED',
+        outcome: {
+            code: 'THREE_DS_REQUIRED',
+            tag: '需要 3DS 验证',
+            reason: '发卡行触发 3DS 验证'
+        },
+        worker: { stage: 'SUBMIT_PAYMENT' }
+    };
+    const bClass = classifyUpstreamOrder(bank3dsOrder);
+    assert.equal(bClass.state, 'FAILED');
+    assert.equal(bClass.stage, 'CARD_3DS_REQUIRED');
+    assert.equal(bClass.errorCode, 'CARD_3DS_REQUIRED');
+});

@@ -194,6 +194,64 @@ function renderPlanCard(p, index) {
   `;
 }
 
+function renderFailureRecovery(order) {
+  if (!order || order.status !== 'FAILED') return '';
+  const code = String(order.errorCode || '').toUpperCase();
+  const msg = String(order.errorMessage || '');
+  const retryBtn = order.cdkRefunded && order.cdkCode
+    ? `<div class="recovery-actions"><button class="btn btn-primary btn-sm" type="button" data-retry-cdk="${esc(order.cdkCode)}">使用原 CDK 重新兑换 🐾</button></div>`
+    : '';
+
+  if (code === 'VERIFY_IDENTITY' || code === 'CARD_NUMBER_FIELD_NOT_FOUND' || /Verify it'?s you/i.test(msg)) {
+    return `
+      <div class="recovery-box recovery-warn">
+        <div class="recovery-title">🛡️ 如何快速解决 Google 身份验证（Verify it's you）？</div>
+        <ol class="recovery-steps">
+          <li>在当前浏览器打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">Google 付款中心 ↗</a> 与 <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">账号安全中心 ↗</a>（确认已登录目标 Google 账号）；</li>
+          <li>若弹出「验证您的身份 / Verify it's you」或安全提醒，请先手动完成验证并点击「是我本人」；</li>
+          <li>确认可正常打开付款中心后，点击下方按钮回到兑换流程，用 <strong>Hajimi</strong> 插件重新推送最新登录态即可。</li>
+        </ol>
+        ${retryBtn}
+      </div>
+    `;
+  }
+
+  if (code === 'REGION_LOCKED' || /付款资料.*锁|支付资料.*限/.test(msg)) {
+    return `
+      <div class="recovery-box recovery-warn">
+        <div class="recovery-title">🌍 账号付款资料锁区？1 分钟关闭旧付款资料</div>
+        <ol class="recovery-steps">
+          <li>打开 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">Google 付款资料设置 ↗</a>，滑到页面最底部点击「关闭付款资料（Close payments profile）」；</li>
+          <li>验证密码并任选原因确认关闭（顶部若有多个付款资料，请逐个关闭）；</li>
+          <li>完成后访问 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com ↗</a> 刷新一下，再点击下方按钮重新推送账号提交。</li>
+        </ol>
+        ${retryBtn}
+      </div>
+    `;
+  }
+
+  if (code === 'CARD_3DS_REQUIRED' || /\b3DS\b/i.test(msg)) {
+    return `
+      <div class="recovery-box">
+        <div class="recovery-title">💳 触发发卡行 3DS 验证说明</div>
+        <p class="recovery-note">自动开通引擎无法代为点击银行 3DS 弹窗，系统已自动退回您的 CDK 且未扣款。您可以直接点击下方重试，或联系客服协助切换免 3DS 通道。</p>
+        ${retryBtn}
+      </div>
+    `;
+  }
+
+  if (retryBtn) {
+    return `
+      <div class="recovery-box">
+        <div class="recovery-title">🔄 您的 CDK 已自动退回</div>
+        <p class="recovery-note">本次未消耗兑换码，排查完账号状态后可直接点击下方按钮重新发起兑换。</p>
+        ${retryBtn}
+      </div>
+    `;
+  }
+  return '';
+}
+
 function renderOrderCard(order) {
   const statusMap = {
     PENDING: { cls: 'pill-warn', text: '排队等待', pct: 20 },
@@ -240,10 +298,11 @@ function renderOrderCard(order) {
       ` : ''}
 
       ${order.status === 'FAILED' ? `
-        <div class="notice-bar notice-mb ${order.errorCode === 'REGION_LOCKED' ? 'notice-warn' : 'notice-bad'}">
-          <span class="notice-tag ${order.errorCode === 'REGION_LOCKED' ? 'tag-warn' : 'tag-bad'}">${order.errorCode === 'REGION_LOCKED' ? `锁区拦截${order.lockedRegion ? ` (${esc(order.lockedRegion)})` : ''}` : '失败原因'}</span>
+        <div class="notice-bar notice-mb ${(order.errorCode === 'REGION_LOCKED' || order.errorCode === 'VERIFY_IDENTITY') ? 'notice-warn' : 'notice-bad'}">
+          <span class="notice-tag ${(order.errorCode === 'REGION_LOCKED' || order.errorCode === 'VERIFY_IDENTITY') ? 'tag-warn' : 'tag-bad'}">${order.errorCode === 'REGION_LOCKED' ? `锁区拦截${order.lockedRegion ? ` (${esc(order.lockedRegion)})` : ''}` : order.errorCode === 'VERIFY_IDENTITY' ? '需要身份验证' : '失败原因'}</span>
           <span>${esc((order.errorMessage || order.stageLabel || order.errorCode || '执行异常').replace(/[（(]\s*不退(?:还)?次数\s*[）)]/g, '').trim())}${order.cdkRefunded ? ' · 您的 CDK 已自动释放，可重新提交兑换。' : ''}</span>
         </div>
+        ${renderFailureRecovery(order)}
       ` : ''}
 
       ${order.status === 'SUCCESS' ? `
@@ -677,6 +736,22 @@ $('lookup-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') ha
 document.addEventListener('click', (e) => {
   const syncBtn = e.target.closest('[data-sync-email]');
   if (syncBtn) handleExtSync(syncBtn.dataset.syncEmail, syncBtn);
+  const retryBtn = e.target.closest('[data-retry-cdk]');
+  if (retryBtn) {
+    const code = String(retryBtn.dataset.retryCdk || '').trim();
+    if (code) {
+      stopOrderPolling();
+      stopSlotPolling();
+      clearUrlSlotParams();
+      state.activeOrder = null;
+      state.slot = null;
+      state.sessionEmail = null;
+      switchView('redeem');
+      setStep(1);
+      $('cdk-input').value = code;
+      handleVerifyCdk();
+    }
+  }
   const copyBtn = e.target.closest('[data-copy]');
   if (copyBtn) {
     const text = $(copyBtn.dataset.copy)?.textContent || '';

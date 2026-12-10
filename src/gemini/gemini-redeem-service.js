@@ -16,12 +16,15 @@ const NON_CARD_EXCLUSION_PATTERNS = [
     /ALREADY_SUBSCRIBED/i,
     /CLOSE_PAYMENTS_PROFILE/i,
     /REGION_LOCKED/i,
+    /VERIFY_IDENTITY/i,
+    /CARD_NUMBER_FIELD_NOT_FOUND/i,
     /INSUFFICIENT_CREDITS/i,
     /会话已过期/,
     /登录态/,
     /已有.*(?:订阅|会员)/,
     /(?:支付|付款)资料.*(?:限制|关闭|锁定)/,
     /账号付款资料锁/,
+    /Verify it's you/i,
     /次数不足/,
     /积分不足/
 ];
@@ -128,11 +131,37 @@ function classifyUpstreamOrder(upstreamOrder) {
             || outcomeTag
             || subErr
             || '开通失败';
+        const outcomeCode = String(upstreamOrder.outcome?.code || '').trim();
+        const workerStage = String(upstreamOrder.worker?.stage || '').trim().toUpperCase();
+        const combined = `${outcomeCode} | ${outcomeTag} | ${rawDetail}`;
+        const isGoogleIdentityVerify = outcomeCode === 'CARD_NUMBER_FIELD_NOT_FOUND'
+            || (workerStage === 'CARD_FILL' && /Verify it'?s you|身份验证|3DS/i.test(combined));
+        if (isGoogleIdentityVerify) {
+            return {
+                state: 'FAILED',
+                stage: 'VERIFY_IDENTITY',
+                label: '需要完成 Google 身份验证',
+                errorCode: 'VERIFY_IDENTITY',
+                errorMessage: 'Google 账号在进入绑卡页前触发了身份验证（Verify it\'s you）。请先在浏览器打开 payments.google.com 和 myaccount.google.com/security 完成一次身份确认，再刷新本页重新推送账号提交。',
+                lockedRegion
+            };
+        }
+        const isTrue3ds = /\b3DS\b|THREE_?DS/i.test(combined) && workerStage !== 'CARD_FILL';
+        if (isTrue3ds) {
+            return {
+                state: 'FAILED',
+                stage: 'CARD_3DS_REQUIRED',
+                label: '发卡行触发 3DS 验证',
+                errorCode: 'CARD_3DS_REQUIRED',
+                errorMessage: '当前支付卡触发了发卡行 3DS 弹窗，自动开通引擎暂不支持人工点击 3DS。请重试以切换其他免 3DS 支付卡，或联系客服协助处理。',
+                lockedRegion
+            };
+        }
         return {
             state: 'FAILED',
             stage: 'FAILED',
             label: upstreamOrder.display?.label || '开通失败',
-            errorCode: upstreamOrder.outcome?.code || outcomeTag || subErr || 'ORDER_FAILED',
+            errorCode: outcomeCode || outcomeTag || subErr || 'ORDER_FAILED',
             errorMessage: sanitizeCustomerReason(rawDetail) || '开通失败',
             lockedRegion
         };
@@ -173,7 +202,7 @@ function generateOrderNo() {
 
 function computeDurationMs(order) {
     if (!order) return null;
-    if (Number.isFinite(Number(order.durationMs)) && Number(order.durationMs) >= 0) {
+    if (order.durationMs != null && order.durationMs !== '' && Number.isFinite(Number(order.durationMs)) && Number(order.durationMs) >= 0) {
         return Math.round(Number(order.durationMs));
     }
     const startMs = order.createdAt ? Date.parse(order.createdAt) : NaN;
