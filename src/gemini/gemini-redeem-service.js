@@ -361,6 +361,23 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         return (country?.proxy || cfg.default_proxy || '').trim();
     }
 
+    function resolveAutoCountry(cfg, plan, requestedCode = '') {
+        const enabled = (cfg.countries || []).filter(c => c.enabled !== false);
+        const enabledSet = new Set(enabled.map(c => c.code));
+        const allowed = Array.isArray(cfg.allowed_regions) && cfg.allowed_regions.length ? cfg.allowed_regions : [];
+        const allowedSet = new Set(allowed);
+        const req = String(requestedCode || '').trim().toUpperCase();
+        if (req && enabledSet.has(req) && (!allowedSet.size || allowedSet.has(req))) {
+            return req;
+        }
+        for (const code of allowed) {
+            if (!enabledSet.size || enabledSet.has(code)) return code;
+        }
+        if (allowed.length) return allowed[0];
+        if (plan?.defaultCountry && enabledSet.has(plan.defaultCountry)) return plan.defaultCountry;
+        return enabled[0]?.code || plan?.defaultCountry || 'JP';
+    }
+
     async function verifyCdk(rawCode) {
         const cdkCode = String(rawCode || '').trim();
         if (!cdkCode || !/^[a-zA-Z0-9_-]{4,32}$/.test(cdkCode)) {
@@ -460,7 +477,10 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             return { ok: false, error: created.error || 'SLOT_CREATE_FAILED', message: created.detail || '申请专属会话位失败，请稍后重试' };
         }
         const slotId = created.sessionId;
-        const expiresAtMs = created.expiresAt ? Date.parse(created.expiresAt) : Date.now() + 15 * 60 * 1000;
+        const parsedExp = typeof created.expiresAt === 'number'
+            ? created.expiresAt
+            : (created.expiresAt ? Date.parse(created.expiresAt) : NaN);
+        const expiresAtMs = Number.isFinite(parsedExp) ? parsedExp : Date.now() + 15 * 60 * 1000;
         const slot = {
             slotId,
             sessionId: created.sessionId,
@@ -468,7 +488,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             pushUrl: created.pushUrl || '',
             cdkCode: check.cdk.code,
             planType: check.plan.type,
-            countryCode: String(countryCode || check.plan.defaultCountry || 'JP').toUpperCase(),
+            countryCode: resolveAutoCountry(await store.getGeminiConfig(), check.plan, countryCode),
             authMode: 'extension',
             email: '',
             hasSession: false,
@@ -629,9 +649,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         }
 
         const plan = geminiPlanByType(check.plan.type);
-        const enabledCountryCodes = new Set((cfg.countries || []).filter(c => c.enabled !== false).map(c => c.code));
-        const requestedCountry = String(countryCode || slot.countryCode || plan.defaultCountry || 'JP').toUpperCase();
-        const finalCountry = enabledCountryCodes.has(requestedCountry) ? requestedCountry : (plan.defaultCountry || 'JP');
+        const finalCountry = resolveAutoCountry(cfg, plan, countryCode || slot.countryCode);
         const orderNo = generateOrderNo();
 
         const claim = await store.claimCdkForGeminiOrder({

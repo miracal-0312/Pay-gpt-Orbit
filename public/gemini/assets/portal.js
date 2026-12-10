@@ -229,7 +229,6 @@ function renderOrderCard(order) {
         <div class="order-cell"><span>兑换码</span><strong class="mono">${esc(order.cdkCode)}</strong></div>
         <div class="order-cell"><span>订阅套餐</span><strong>${esc(order.planName)}</strong></div>
         <div class="order-cell"><span>Google 账号</span><strong class="mono">${esc(order.email || '同步中')}</strong></div>
-        <div class="order-cell"><span>开通地区</span><strong>${esc(order.countryName || order.countryCode)}</strong></div>
         <div class="order-cell"><span>执行用时</span><strong>${esc(orderDurationText(order))}</strong></div>
       </div>
 
@@ -327,23 +326,8 @@ async function handleVerifyCdk() {
       $('v-plan-badge').classList.add('hidden');
     }
 
-    const countries = res.countries || [];
-    state.selectedCountry = res.plan.defaultCountry || countries[0]?.code || 'JP';
-    if (res.plan.allowUserCountry && countries.length > 0) {
-      $('v-country-select').classList.remove('hidden');
-      $('v-country-locked').classList.add('hidden');
-      $('v-country-select').innerHTML = countries.map((c) => `
-        <option value="${esc(c.code)}" ${c.code === state.selectedCountry ? 'selected' : ''}>
-          ${esc(c.flag || '')} ${esc(c.name)} (${esc(c.code)})
-        </option>
-      `).join('');
-    } else {
-      const matched = countries.find((c) => c.code === state.selectedCountry);
-      $('v-country-select').classList.add('hidden');
-      $('v-country-locked').classList.remove('hidden');
-      $('v-country-locked').textContent = matched ? `${matched.flag || ''} ${matched.name} (${matched.code})` : state.selectedCountry;
-    }
-    toast('CDK 验证通过，请选择地区后进入下一步', 'ok');
+    state.selectedCountry = null;
+    toast('CDK 验证通过，请点击下一步授权 Google 账号', 'ok');
   } catch (err) {
     $('verified-box').classList.add('hidden');
     toast(err.message, 'bad');
@@ -355,9 +339,6 @@ async function handleVerifyCdk() {
 
 async function enterStep2() {
   if (!state.verified) return;
-  if (!$('v-country-select').classList.contains('hidden')) {
-    state.selectedCountry = $('v-country-select').value;
-  }
   const btn = $('btn-to-step-2');
   btn.disabled = true;
   btn.textContent = '正在分配专属会话位...';
@@ -371,7 +352,6 @@ async function enterStep2() {
     $('session-ready-bar').classList.add('hidden');
     $('s2-cdk').textContent = state.verified.cdk.code;
     $('s2-plan').textContent = state.verified.plan.name;
-    $('s2-country').textContent = state.selectedCountry;
 
     if (res.slot.sessionId && res.slot.sessionToken) {
       try {
@@ -492,8 +472,7 @@ async function handleSubmitRedeem() {
       method: 'POST',
       body: JSON.stringify({
         cdkCode: state.verified.cdk.code,
-        slotId: state.slot.id,
-        countryCode: state.selectedCountry
+        slotId: state.slot.id
       })
     });
     toast('订单已提交，正在为您自动开通订阅', 'ok');
@@ -705,8 +684,20 @@ document.addEventListener('click', (e) => {
   }
 });
 
+function clearUrlSlotParams() {
+  try {
+    const params = new URLSearchParams(location.search);
+    if (!params.has('s') && !params.has('t')) return;
+    params.delete('s');
+    params.delete('t');
+    const qs = params.toString();
+    history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}${location.hash || ''}`);
+  } catch { /* ignore */ }
+}
+
 // Init (default to warm cream light theme matching the visual design)
 (() => {
+  clearUrlSlotParams();
   applyPortalTheme(localStorage.getItem('portal_theme_v2') || 'light');
   loadPublicConfig();
   detectExtension();
