@@ -84,6 +84,11 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
     }
 
     // 2. Public Gemini Redemption API (exact contract expected by public/gemini/assets/portal.js)
+    app.get('/health', (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        res.json({ ok: true });
+    });
+
     app.get('/api/public/config', handle(async (req, res) => {
         await ensureStoreReady();
         const cfg = await store.getGeminiConfig();
@@ -101,6 +106,19 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
             version: GEMINI_EXTENSION_VERSION,
             downloadUrl,
             description: 'Hajimi 专属版（同源安全推送 + 无痕模式隔离）'
+        });
+    }));
+
+    app.get('/api/public/cdk-portal/version', handle(async (req, res) => {
+        await ensureStoreReady();
+        const cfg = await store.getGeminiConfig();
+        res.set('Cache-Control', 'no-store');
+        res.json({
+            ok: true,
+            version: '2.6.0',
+            extensionVersion: GEMINI_EXTENSION_VERSION,
+            extensionDownloadUrl: cfg?.site_settings?.extensionDownloadUrl || DEFAULT_EXTENSION_DOWNLOAD_URL,
+            changelog: '支持 API v1 全部 6 个 AI 套餐、同源插件推送、3DS 在线验证、锁区交互确认与年付/Ultra 升级'
         });
     }));
 
@@ -173,12 +191,13 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
 
     app.post('/api/public/redeem', handle(async (req, res) => {
         await ensureStoreReady();
+        const hasUseExisting = Object.hasOwn(req.body || {}, 'useExistingCard');
         const result = await geminiService.submitRedemption({
             cdkCode: req.body?.cdkCode || req.body?.code,
             slotId: req.body?.slotId,
             countryCode: req.body?.countryCode,
             orderMode: req.body?.orderMode,
-            useExistingCard: Boolean(req.body?.useExistingCard),
+            ...(hasUseExisting ? { useExistingCard: Boolean(req.body.useExistingCard) } : {}),
             cardLast4: req.body?.cardLast4,
             googlePassword: req.body?.googlePassword,
             totpSecret: req.body?.totpSecret

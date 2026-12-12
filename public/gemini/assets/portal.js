@@ -526,14 +526,17 @@ function setupOrderModeUi(plan) {
   reuseWrap?.classList.add('hidden');
 }
 
-function updateOrderModeControls() {
+function updateOrderModeControls(modeChanged = false) {
   const mode = $('order-mode-select')?.value || 'new';
   const isUpgrade = mode === 'upgrade_annual' || mode === 'upgrade_ultra';
   const reuseWrap = $('use-existing-card-wrap');
   const reuseChk = $('use-existing-card');
   const last4Wrap = $('existing-card-last4-wrap');
   if (reuseWrap) reuseWrap.classList.toggle('hidden', !isUpgrade);
-  if (!isUpgrade && reuseChk) reuseChk.checked = false;
+  if (reuseChk) {
+    if (!isUpgrade) reuseChk.checked = false;
+    else if (modeChanged) reuseChk.checked = true;
+  }
   if (last4Wrap) last4Wrap.classList.toggle('hidden', !(isUpgrade && reuseChk?.checked));
 }
 
@@ -1008,8 +1011,8 @@ $('btn-check-ext-slot')?.addEventListener('click', async () => {
 });
 $('btn-push-manual-cookies').addEventListener('click', handleManualCookies);
 $('btn-submit-redeem').addEventListener('click', handleSubmitRedeem);
-$('order-mode-select')?.addEventListener('change', updateOrderModeControls);
-$('use-existing-card')?.addEventListener('change', updateOrderModeControls);
+$('order-mode-select')?.addEventListener('change', () => updateOrderModeControls(true));
+$('use-existing-card')?.addEventListener('change', () => updateOrderModeControls(false));
 $('btn-refresh-order').addEventListener('click', async () => {
   if (!state.activeOrder) return;
   try {

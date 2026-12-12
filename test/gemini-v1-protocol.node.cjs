@@ -395,6 +395,7 @@ test('Gemini classifies new v1 outcome tags accurately without falsely disabling
         [{ status: 'FAILED', outcome: { code: 'WALLET_ACCOUNT_FORBIDDEN', tag: '付款资料受限' } }, 'WALLET_ACCOUNT_FORBIDDEN'],
         [{ status: 'FAILED', outcome: { code: 'SUBSCRIBE_REAUTH_REQUIRED', tag: 'SUBSCRIBE_REAUTH_REQUIRED' } }, 'SUBSCRIBE_REAUTH_REQUIRED'],
         [{ status: 'FAILED', outcome: { code: 'REGION_CONFIRM_TIMEOUT', tag: '锁区确认超时', lockedRegion: 'US' } }, 'REGION_CONFIRM_TIMEOUT'],
+        [{ status: 'FAILED', outcome: { code: 'EMAIL_FAIL_LIMIT_REACHED', tag: 'EMAIL_FAIL_LIMIT_REACHED' } }, 'EMAIL_FAIL_LIMIT_REACHED'],
         [{ status: 'SUBSCRIPTION_PENDING', outcome: { tag: '扣款待确认（请核对订阅）', chargeSubmitted: true } }, 'CHARGE_PENDING_CHECK']
     ];
     for (const [sample, expectedCode] of cases) {
@@ -403,4 +404,73 @@ test('Gemini classifies new v1 outcome tags accurately without falsely disabling
         assert.equal(res.errorCode, expectedCode);
         assert.equal(isCardRelatedFailure(sample, res.errorMessage), false, `must not disable card for ${expectedCode}`);
     }
+});
+
+test('Gemini v1 helper routes (/health, /api/public/cdk-portal/version), listOrders, and upgrade default useExistingCard', async t => {
+    const requestedUrls = [];
+    const client = createGeminiUpstreamClient({
+        getConfig: async () => ({ upstream_url: 'https://gemini.vpss.eu.cc', upstream_api_key: 'gp_live_test' }),
+        fetchImpl: async url => {
+            requestedUrls.push(String(url));
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({ orders: [{ id: 'ord_1', status: 'SUBSCRIPTION_ACTIVE' }] })
+            };
+        }
+    });
+    const listRes = await client.listOrders({ status: 'SUBSCRIPTION_ACTIVE', limit: 25 });
+    assert.equal(listRes.ok, true);
+    assert.equal(listRes.orders.length, 1);
+    assert.match(requestedUrls[0], /\/api\/v1\/orders\?status=SUBSCRIPTION_ACTIVE&limit=25$/);
+
+    // Upgrade mode omitting useExistingCard defaults to reusing existing card & plan.defaultCountry
+    const CDK = 'YZW-GEMUPGDEFAULT-ULTRA5X';
+    let createdPayload = null;
+    const store = {
+        getGeminiConfig: async () => ({
+            enabled: true, auto_refund_cdk_on_fail: true, countries: [], default_proxy: '',
+            site_settings: { extensionDownloadUrl: 'https://gemini.yzwai.cc/assets/Hajimi.zip?v=1.4.5' }
+        }),
+        verifyCdkDetails: async () => ({ cdk_code: CDK, plan_type: 'gemini_ultra_5x', used: 0 }),
+        getLatestGeminiOrderByCdk: async () => null,
+        claimCdkForGeminiOrder: async row => ({ ok: true, order: { ...row, logs: [] } }),
+        updateActiveGeminiOrder: async (no, patch) => ({ orderNo: no, cdkCode: CDK, planType: 'gemini_ultra_5x', ...patch, logs: [] }),
+        appendGeminiOrderLog: async () => [],
+        settleGeminiOrderFailure: async patch => ({ ...patch, status: 'FAILED' })
+    };
+    const upstream = {
+        createSessionSlot: async () => ({ ok: true, sessionId: 'a'.repeat(32), sessionToken: 'b'.repeat(43), expiresAt: Date.now() + 60000 }),
+        getSessionStatus: async () => ({ ok: true, session: { hasSession: true, email: 'upg@gmail.com' } }),
+        createOrder: async payload => {
+            createdPayload = payload;
+            return { ok: true, orderId: 'UP_DEF_1', order: { id: 'UP_DEF_1', status: 'SESSION_RECEIVED' } };
+        }
+    };
+    const svc = createGeminiRedeemService({ store, upstream, cardBridge: { allocateAndPrepareCard: async () => { throw new Error('must not allocate card'); } } });
+    const slot = await svc.createRedeemSlot({ cdkCode: CDK });
+    const submitted = await svc.submitRedemption({ cdkCode: CDK, slotId: slot.slot.id, orderMode: 'upgrade_ultra' });
+    assert.equal(submitted.ok, true);
+    assert.equal(createdPayload.useExistingCard, true);
+    assert.equal(createdPayload.cardPayload, null);
+    assert.equal(createdPayload.countryCode, 'JP');
+
+    // Public helper endpoints /health and /api/public/cdk-portal/version
+    const app = express();
+    app.use(express.json());
+    registerGeminiRoutes(app, { store, ensureStoreReady: async () => {}, geminiService: svc, upstream });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); });
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true });
+
+    const ver = await fetch(`${base}/api/public/cdk-portal/version`);
+    assert.equal(ver.status, 200);
+    const verData = await ver.json();
+    assert.equal(verData.ok, true);
+    assert.equal(verData.extensionVersion, '1.4.5');
 });

@@ -185,6 +185,18 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         return { ok: true, order: r.data?.order };
     }
 
+    async function listOrders({ status = '', limit = 50 } = {}) {
+        const params = new URLSearchParams();
+        if (status && String(status).trim()) params.set('status', String(status).trim());
+        const lim = Number(limit);
+        if (Number.isInteger(lim) && lim > 0) params.set('limit', String(Math.min(lim, 200)));
+        const qs = params.toString();
+        const r = await request(`/api/v1/orders${qs ? `?${qs}` : ''}`, { timeoutMs: 15000 });
+        if (!r.ok) return r;
+        const orders = Array.isArray(r.data) ? r.data : (Array.isArray(r.data?.orders) ? r.data.orders : []);
+        return { ok: true, orders };
+    }
+
     async function cancelOrder(upstreamOrderId) {
         const r = await request(`/api/v1/orders/${encodeURIComponent(upstreamOrderId)}/cancel`, { method: 'POST', timeoutMs: 15000 });
         if (!r.ok) return r;
@@ -271,6 +283,7 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         getSessionStatus,
         createOrder,
         getOrderStatus,
+        listOrders,
         cancelOrder,
         getOrderThreeDs,
         getOrderThreeDsScreenshot,

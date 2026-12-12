@@ -135,6 +135,47 @@ function sanitizeCustomerReason(raw) {
         .trim();
 }
 
+function mapUpstreamErrorForCustomer(errorCode, rawDetail = '') {
+    const code = String(errorCode || '').trim().toUpperCase();
+    const clean = sanitizeCustomerReason(rawDetail);
+    switch (code) {
+        case 'EMAIL_FAIL_LIMIT_REACHED':
+            return '该 Google 账号累计失败次数已达上限，暂无法再次提交，请更换其他 Google 账号后重试';
+        case 'INSUFFICIENT_CREDITS':
+            return '开通服务当前繁忙，请稍后再试或联系客服';
+        case 'SESSION_EMPTY':
+            return '尚未收到 Google 账号登录态，请先点击插件「推送选中账号」后重试';
+        case 'SESSION_EXPIRED':
+            return '授权会话已超过 30 分钟有效期，请刷新页面重新验证 CDK 并授权';
+        case 'REQUEST_BLOCKED':
+        case 'IP_TEMP_BANNED':
+            return '触发安全风控拦截，请稍后再试或联系客服';
+        case 'API_RATE_LIMITED':
+            return '当前请求过于频繁，请稍等片刻后重试';
+        case 'INVALID_TOTP_SECRET':
+            return '2FA 密钥格式无效（需为 Base32 字符串或 otpauth:// URI）';
+        case 'REGION_CONFIRM_MISMATCH':
+            return clean || '确认地区与账号实际支付锁区不一致，只能按锁定地区继续';
+        case 'THREE_DS_NOT_ACTIVE':
+            return '3DS 安全验证已结束，请刷新订单状态';
+        case 'REGION_CONFIRM_NOT_ACTIVE':
+            return '锁区确认状态已结束，请刷新订单状态';
+        default:
+            return clean || code || '提交订阅订单失败';
+    }
+}
+
+function safeHttpsUrl(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    try {
+        const parsed = new URL(text);
+        return parsed.protocol === 'https:' ? parsed.href : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 function classifyUpstreamOrder(upstreamOrder) {
     if (!upstreamOrder) return { state: 'RUNNING', stage: 'POLLING', label: '等待上游同步状态' };
     const st = String(upstreamOrder.status || '').toUpperCase();
@@ -186,7 +227,8 @@ function classifyUpstreamOrder(upstreamOrder) {
         || chargeSubmitted
         || outcomeKind === 'bad'
         || Boolean(outcomeCode)
-        || /扣款待确认|不支持年付|不匹配|已是年付|失败|受限|失效/.test(outcomeTag)
+        || (Boolean(outcomeTag) && !['PENDING_ADAPTER', 'PENDING_SUBSCRIBE'].includes(subStatus))
+        || /扣款待确认|不支持年付|不匹配|已是年付|失败|受限|失效|已达上限/.test(outcomeTag)
     );
 
     if (st === 'FAILED' || pendingTerminal) {
@@ -279,6 +321,16 @@ function classifyUpstreamOrder(upstreamOrder) {
                 label: '结算登录态失效',
                 errorCode: 'PLAY_AUTH_401',
                 errorMessage: sanitizeCustomerReason(rawDetail) || 'Google 结算登录态已失效，请重新推送最新登录态后重试',
+                lockedRegion
+            };
+        }
+        if (outcomeCode === 'EMAIL_FAIL_LIMIT_REACHED' || /EMAIL_FAIL_LIMIT_REACHED|累计失败次数已达上限/i.test(combined)) {
+            return {
+                state: 'FAILED',
+                stage: 'EMAIL_FAIL_LIMIT',
+                label: '账号失败次数已达上限',
+                errorCode: 'EMAIL_FAIL_LIMIT_REACHED',
+                errorMessage: mapUpstreamErrorForCustomer('EMAIL_FAIL_LIMIT_REACHED', rawDetail),
                 lockedRegion
             };
         }
@@ -541,6 +593,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             status: td.status || 'WAITING',
             phase: td.phase || 'VERIFY_PROMPT',
             prompt: td.prompt || '',
+            ...(isAdmin ? { challengeUrl: safeHttpsUrl(td.challengeUrl) } : {}),
             hasCodeInput: Boolean(td.hasCodeInput),
             buttons: Array.isArray(td.buttons) ? td.buttons.map(b => String(b || '').slice(0, 80)).filter(Boolean) : [],
             viewport: td.viewport && typeof td.viewport === 'object'
@@ -1052,7 +1105,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         slotId,
         countryCode,
         orderMode = 'new',
-        useExistingCard = false,
+        useExistingCard = undefined,
         cardLast4 = '',
         googlePassword = '',
         totpSecret = ''
@@ -1078,7 +1131,8 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             return { ok: false, error: modeCheck.error, message: modeCheck.message };
         }
         const normalizedMode = modeCheck.mode;
-        const reuseCard = Boolean(useExistingCard);
+        // Per API v1 Section 6: upgrade_annual / upgrade_ultra defaults to reusing existing card unless explicitly disabled.
+        const reuseCard = useExistingCard === undefined ? normalizedMode !== 'new' : Boolean(useExistingCard);
         const normalizedLast4 = reuseCard ? normalizeCardLast4(cardLast4) : '';
         if (reuseCard && normalizedLast4 === null) {
             return { ok: false, error: 'INVALID_ORDER_FIELDS', message: '已绑卡尾号必须为 4 位纯数字（或留空自动使用默认卡）' };
@@ -1100,7 +1154,9 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             }
         }
 
-        const finalCountry = resolveAutoCountry(cfg, plan, countryCode || slot.countryCode);
+        const finalCountry = reuseCard && !String(countryCode || '').trim()
+            ? (plan.defaultCountry || 'US')
+            : resolveAutoCountry(cfg, plan, countryCode || slot.countryCode);
         const orderNo = generateOrderNo();
         const modeText = normalizedMode === 'upgrade_annual' ? '升级年付' : normalizedMode === 'upgrade_ultra' ? '升级 Ultra' : '新开通';
 
@@ -1237,8 +1293,9 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                 return { ok: false, error: 'UPSTREAM_SUBMIT_UNKNOWN', message: '提交结果未知，CDK 已保留，请稍后查询订单或联系客服', order: publicOrderView(held) };
             }
             if (!created.ok) {
-                const errMsg = sanitizeCustomerReason(created.detail || created.error || '提交上游订阅订单失败');
-                const cardFail = !reuseCard && isCardRelatedFailure(created.data, `${created.error || ''} ${errMsg}`);
+                const rawErr = sanitizeCustomerReason(created.detail || created.error || '提交上游订阅订单失败');
+                const errMsg = mapUpstreamErrorForCustomer(created.error, rawErr);
+                const cardFail = !reuseCard && isCardRelatedFailure(created.data, `${created.error || ''} ${rawErr}`);
                 const failedOrder = await store.settleGeminiOrderFailure({
                     orderNo,
                     status: 'FAILED',
@@ -1247,9 +1304,9 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                     errorCode: created.error || 'UPSTREAM_CREATE_FAILED',
                     errorMessage: errMsg,
                     disableCard: cardFail,
-                    disableReason: `Gemini 建单阶段卡片失败：${errMsg}`,
+                    disableReason: `Gemini 建单阶段卡片失败：${rawErr}`,
                     releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
-                    logMessage: `提交订阅失败：${errMsg}`
+                    logMessage: `提交订阅失败（${created.error || 'UPSTREAM_CREATE_FAILED'}）：${rawErr}`
                 });
                 retryCookies.delete(orderNo);
                 return { ok: false, error: created.error || 'UPSTREAM_CREATE_FAILED', message: errMsg, order: publicOrderView(failedOrder) };

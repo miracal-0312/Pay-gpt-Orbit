@@ -7,6 +7,7 @@
     let cachedCountries = [];
     let active3dsOrderNo = null;
     let active3dsTimer = null;
+    let active3dsScreenshotVer = -1;
 
     function esc(value) {
         return typeof escapeHtml === 'function'
@@ -217,6 +218,7 @@
             active3dsTimer = null;
         }
         active3dsOrderNo = null;
+        active3dsScreenshotVer = -1;
         const dlg = byId('gemini3dsDialog');
         if (dlg && dlg.open) dlg.close();
     }
@@ -233,11 +235,13 @@
             dynWrap.innerHTML = (Array.isArray(td.buttons) ? td.buttons : [])
                 .map(lbl => `<button type="button" class="secondary" data-gem-3ds-btn="${esc(lbl)}">${esc(lbl)}</button>`)
                 .join('');
-            if (td.hasScreenshot) {
+            const shotVer = Number(td.screenshotVersion || 0);
+            if (td.hasScreenshot && (shotVer !== active3dsScreenshotVer || byId('gemini3dsScreenWrap').hidden)) {
                 const shot = await request(`/api/admin/gemini/orders/${encodeURIComponent(orderNo)}/3ds/screenshot?format=base64`).catch(() => null);
                 if (shot?.dataUrl) {
                     byId('gemini3dsScreenImg').src = shot.dataUrl;
                     byId('gemini3dsScreenWrap').hidden = false;
+                    active3dsScreenshotVer = Number(shot.screenshotVersion ?? shotVer);
                 }
             }
         } catch (err) {
@@ -254,6 +258,7 @@
         const dlg = byId('gemini3dsDialog');
         if (!dlg) return;
         active3dsOrderNo = orderNo;
+        active3dsScreenshotVer = -1;
         byId('gemini3dsOrderNo').textContent = orderNo;
         byId('gemini3dsScreenWrap').hidden = true;
         byId('gemini3dsOtpInput').value = '';
@@ -262,7 +267,7 @@
         if (active3dsTimer) clearInterval(active3dsTimer);
         active3dsTimer = setInterval(() => {
             if (active3dsOrderNo && dlg.open) refreshAdmin3ds(active3dsOrderNo);
-        }, 2500);
+        }, 2000);
     }
 
     async function sendAdmin3dsAction(payload) {
