@@ -8,6 +8,7 @@ const EVENT_LABELS = {
     success: '✅ 开通成功',
     failure: '❌ 开通失败',
     pending: '⏳ 订阅结果待确认',
+    region_confirm: '🌍 Gemini 锁区待确认',
     admin_login_success: '🔐 后台登录成功',
     admin_login_failed: '⛔ 后台登录失败',
     admin_2fa_failed: '⛔ 后台二次验证失败',
@@ -79,7 +80,7 @@ function shouldNotifyEvent(settings, event) {
     if (event === 'success') {
         return Boolean(settings.on_success);
     }
-    if (event === 'failure' || event === 'pending') {
+    if (event === 'failure' || event === 'pending' || event === 'region_confirm') {
         return Boolean(settings.on_failure);
     }
     return false;

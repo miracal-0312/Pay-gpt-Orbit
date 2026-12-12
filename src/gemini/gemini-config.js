@@ -6,14 +6,18 @@ const { DEFAULT_COUNTRIES } = require('./gemini-address');
 const money = require('../orbitcard/orbitcard-money');
 
 const DEFAULT_UPSTREAM_URL = 'https://gemini.vpss.eu.cc';
+const GEMINI_EXTENSION_VERSION = '1.4.5';
+const DEFAULT_EXTENSION_DOWNLOAD_URL = `https://gemini.yzwai.cc/assets/Hajimi.zip?v=${GEMINI_EXTENSION_VERSION}`;
 const FUNDING_MODES = Object.freeze(['diff', 'fixed', 'none']);
+const REGION_LOCK_POLICIES = Object.freeze(['confirm', 'confirm_outside_allowed', 'auto', 'reject']);
+const DEFAULT_REGION_CONFIRM_TIMEOUT_SEC = 600;
 
 const DEFAULT_SITE_SETTINGS = Object.freeze({
     siteName: 'Google AI 订阅开通平台 · CDK 自助兑换中心',
-    siteSubtitle: 'Google AI Pro / Ultra 专属 CDK 一键自动开通',
-    announcement: '支持插件一键授权或粘贴 Cookie 自动开通，全程一单一会话，安全无密。',
+    siteSubtitle: 'Google AI Plus / Pro / Ultra 专属 CDK 一键自动开通',
+    announcement: '支持插件一键授权或粘贴 Cookie 自动开通，全程一单一会话，支持 3DS 在线验证与年付/Ultra 升级。',
     supportContact: '',
-    extensionDownloadUrl: 'https://gemini.vpss.eu.cc/api/user/extension/download',
+    extensionDownloadUrl: DEFAULT_EXTENSION_DOWNLOAD_URL,
     maintenanceMode: false,
     maintenanceMessage: '系统维护升级中，请稍后再试。'
 });
@@ -29,6 +33,9 @@ const GEMINI_CONFIG_KEYS = Object.freeze([
     'gemini_auto_refund_cdk_on_fail',
     'gemini_default_proxy',
     'gemini_allowed_regions',
+    'gemini_region_lock_policy',
+    'gemini_region_confirm_timeout_sec',
+    'gemini_allow_user_region_confirm',
     'gemini_site_settings',
     'gemini_countries'
 ]);
@@ -89,6 +96,52 @@ function normalizeFundingMode(value) {
     const mode = String(value || 'diff').trim().toLowerCase();
     if (!FUNDING_MODES.includes(mode)) throw new Error('Gemini 补款模式仅支持 diff（差额补款）、fixed（定额补款）或 none（仅校验不补款）');
     return mode;
+}
+
+function normalizeRegionLockPolicy(value) {
+    const policy = String(value || 'confirm').trim().toLowerCase();
+    if (!REGION_LOCK_POLICIES.includes(policy)) {
+        throw new Error('锁区处理策略仅支持 confirm、confirm_outside_allowed、auto 或 reject');
+    }
+    return policy;
+}
+
+function normalizeRegionConfirmTimeoutSec(value) {
+    if (value == null || value === '') return DEFAULT_REGION_CONFIRM_TIMEOUT_SEC;
+    const num = Number(value);
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 30 || num > 1200) {
+        throw new Error('锁区等待确认超时秒数须为 30–1200 之间的整数');
+    }
+    return num;
+}
+
+// Supports http://, https://, socks5://, socks5h://, sk5://, and host:port:user:pass; rejects loopback/private/metadata IPs.
+function normalizeProxyString(raw, label = '代理地址') {
+    const text = String(raw || '').trim().slice(0, 512);
+    if (!text) return '';
+    if (/\s/.test(text)) throw new Error(`${label}格式无效（不能包含空白字符）`);
+    let hostname = '';
+    if (/^(?:https?|socks5h?|sk5):\/\//i.test(text)) {
+        let parsed;
+        try {
+            parsed = new URL(text.replace(/^sk5:\/\//i, 'socks5://'));
+        } catch (_) {
+            throw new Error(`${label}格式无效`);
+        }
+        hostname = parsed.hostname;
+    } else {
+        const parts = text.split(':');
+        if (parts.length !== 4 || !parts[0] || !/^\d{1,5}$/.test(parts[1])) {
+            throw new Error(`${label}格式无效（支持 http://、https://、socks5://、socks5h://、sk5:// 或 host:port:user:pass）`);
+        }
+        const port = Number(parts[1]);
+        if (port < 1 || port > 65535) throw new Error(`${label}端口无效`);
+        hostname = parts[0];
+    }
+    if (isPrivateOrLocalHost(hostname)) {
+        throw new Error(`${label}禁止指向本机、内网或云元数据 IP`);
+    }
+    return text;
 }
 
 function normalizeUsdDecimal(value, fieldLabel, { allowZero = false, allowEmpty = false } = {}) {
@@ -205,6 +258,10 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
         try { siteSettings = normalizeSiteSettings(safeJsonParse(map.gemini_site_settings, null)); } catch (_) { siteSettings = { ...DEFAULT_SITE_SETTINGS }; }
         const countries = normalizeCountries(safeJsonParse(map.gemini_countries, null));
         const allowedRegions = normalizeAllowedRegions(safeJsonParse(map.gemini_allowed_regions, map.gemini_allowed_regions || []));
+        let regionLockPolicy = 'confirm';
+        try { regionLockPolicy = normalizeRegionLockPolicy(map.gemini_region_lock_policy || 'confirm'); } catch (_) { regionLockPolicy = 'confirm'; }
+        let regionConfirmTimeoutSec = DEFAULT_REGION_CONFIRM_TIMEOUT_SEC;
+        try { regionConfirmTimeoutSec = normalizeRegionConfirmTimeoutSec(map.gemini_region_confirm_timeout_sec); } catch (_) { regionConfirmTimeoutSec = DEFAULT_REGION_CONFIRM_TIMEOUT_SEC; }
 
         const config = {
             enabled: map.gemini_enabled == null ? true : map.gemini_enabled === '1',
@@ -219,6 +276,9 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
             auto_refund_cdk_on_fail: map.gemini_auto_refund_cdk_on_fail == null ? true : map.gemini_auto_refund_cdk_on_fail === '1',
             default_proxy: String(map.gemini_default_proxy || '').trim().slice(0, 512),
             allowed_regions: allowedRegions,
+            region_lock_policy: regionLockPolicy,
+            region_confirm_timeout_sec: regionConfirmTimeoutSec,
+            allow_user_region_confirm: map.gemini_allow_user_region_confirm === '1',
             site_settings: siteSettings,
             countries
         };
@@ -260,15 +320,22 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
             values.gemini_auto_refund_cdk_on_fail = input.auto_refund_cdk_on_fail ? '1' : '0';
         }
         if (Object.hasOwn(input, 'default_proxy')) {
-            const proxy = String(input.default_proxy || '').trim().slice(0, 512);
-            if (proxy && !/^(?:https?|socks5h?):\/\/[^\s]+$/i.test(proxy)) {
-                throw new Error('默认代理地址格式无效（需以 http://、https:// 或 socks5:// 开头）');
-            }
-            values.gemini_default_proxy = proxy;
+            values.gemini_default_proxy = normalizeProxyString(input.default_proxy, '默认代理地址');
         }
         if (Object.hasOwn(input, 'allowed_regions') || Object.hasOwn(input, 'allowedRegions')) {
             const rawAllowed = Object.hasOwn(input, 'allowed_regions') ? input.allowed_regions : input.allowedRegions;
             values.gemini_allowed_regions = JSON.stringify(normalizeAllowedRegions(rawAllowed));
+        }
+        if (Object.hasOwn(input, 'region_lock_policy') || Object.hasOwn(input, 'regionLockPolicy')) {
+            const rawPolicy = Object.hasOwn(input, 'region_lock_policy') ? input.region_lock_policy : input.regionLockPolicy;
+            values.gemini_region_lock_policy = normalizeRegionLockPolicy(rawPolicy);
+        }
+        if (Object.hasOwn(input, 'region_confirm_timeout_sec') || Object.hasOwn(input, 'regionConfirmTimeoutSec')) {
+            const rawTimeout = Object.hasOwn(input, 'region_confirm_timeout_sec') ? input.region_confirm_timeout_sec : input.regionConfirmTimeoutSec;
+            values.gemini_region_confirm_timeout_sec = String(normalizeRegionConfirmTimeoutSec(rawTimeout));
+        }
+        if (Object.hasOwn(input, 'allow_user_region_confirm')) {
+            values.gemini_allow_user_region_confirm = input.allow_user_region_confirm ? '1' : '0';
         }
         if (Object.hasOwn(input, 'site_settings')) {
             values.gemini_site_settings = JSON.stringify(normalizeSiteSettings({ ...current.site_settings, ...(input.site_settings || {}) }));
@@ -276,8 +343,8 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
         if (Object.hasOwn(input, 'countries')) {
             const countries = normalizeCountries(input.countries);
             for (const c of countries) {
-                if (c.proxy && !/^(?:https?|socks5h?):\/\/[^\s]+$/i.test(c.proxy)) {
-                    throw new Error(`国家 ${c.code} 的代理地址格式无效`);
+                if (c.proxy) {
+                    c.proxy = normalizeProxyString(c.proxy, `国家 ${c.code} 的代理地址`);
                 }
             }
             values.gemini_countries = JSON.stringify(countries);
@@ -290,10 +357,17 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
 };
 
 module.exports.DEFAULT_UPSTREAM_URL = DEFAULT_UPSTREAM_URL;
+module.exports.GEMINI_EXTENSION_VERSION = GEMINI_EXTENSION_VERSION;
+module.exports.DEFAULT_EXTENSION_DOWNLOAD_URL = DEFAULT_EXTENSION_DOWNLOAD_URL;
 module.exports.DEFAULT_SITE_SETTINGS = DEFAULT_SITE_SETTINGS;
 module.exports.FUNDING_MODES = FUNDING_MODES;
+module.exports.REGION_LOCK_POLICIES = REGION_LOCK_POLICIES;
+module.exports.DEFAULT_REGION_CONFIRM_TIMEOUT_SEC = DEFAULT_REGION_CONFIRM_TIMEOUT_SEC;
 module.exports.normalizeUpstreamUrl = normalizeUpstreamUrl;
 module.exports.normalizeFundingMode = normalizeFundingMode;
+module.exports.normalizeRegionLockPolicy = normalizeRegionLockPolicy;
+module.exports.normalizeRegionConfirmTimeoutSec = normalizeRegionConfirmTimeoutSec;
+module.exports.normalizeProxyString = normalizeProxyString;
 module.exports.normalizeGeminiPlanPrices = normalizeGeminiPlanPrices;
 module.exports.normalizeAllowedRegions = normalizeAllowedRegions;
 module.exports.maskSecret = maskSecret;

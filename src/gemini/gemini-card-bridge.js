@@ -21,16 +21,20 @@ function createGeminiCardBridge({ store, cardsApi, fundingService, audit = () =>
         const fallback = generateBillingAddress(countryCode);
         const billing = sensitive.billing && typeof sensitive.billing === 'object' ? sensitive.billing : {};
         const cardCountry = String(countryCode || billing.country || fallback.country || 'JP').toUpperCase();
+        const address2 = String(billing.address2 || billing.address_line_two || billing.addressLine2 || billing.line2 || '').trim().slice(0, 160);
+        const phone = String(billing.phone || fallback.phone || '').trim().slice(0, 32);
         return {
             number: sensitive.number,
             exp: sensitive.exp,
             cvv: sensitive.cvv,
-            holder: (sensitive.holder || fallback.holder).slice(0, 64),
+            holder: (sensitive.holder || fallback.holder).slice(0, 80),
             country: cardCountry,
-            address1: String(billing.address1 || billing.address_line_one || billing.addressLine1 || billing.street || billing.line1 || fallback.address1).slice(0, 128),
-            city: String(billing.city || fallback.city).slice(0, 64),
+            address1: String(billing.address1 || billing.address_line_one || billing.addressLine1 || billing.street || billing.line1 || fallback.address1).slice(0, 160),
+            ...(address2 ? { address2 } : {}),
+            city: String(billing.city || fallback.city).slice(0, 80),
             region: String(billing.region || billing.state || billing.province || fallback.region).slice(0, 64),
-            postal: String(billing.postal || billing.postal_code || billing.post_code || billing.postCode || billing.zip || billing.zip_code || fallback.postal).slice(0, 32)
+            postal: String(billing.postal || billing.postal_code || billing.post_code || billing.postCode || billing.zip || billing.zip_code || fallback.postal).slice(0, 24),
+            ...(phone ? { phone } : {})
         };
     }
 

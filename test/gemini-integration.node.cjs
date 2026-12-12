@@ -388,10 +388,24 @@ test('Dual-domain routing serves Kawaii Cat Gemini UI on gemini.yzwai.cc with st
     assert.equal(gemPath.status, 200);
     assert.match(await gemPath.text(), /cat-logo\.png/);
 
+    const payRedirect = await fetch(base + '/gemini?s=abc', {
+        headers: { 'X-Forwarded-Host': 'pay.yzwai.cc' },
+        redirect: 'manual'
+    });
+    assert.equal(payRedirect.status, 301);
+    assert.equal(payRedirect.headers.get('location'), 'https://gemini.yzwai.cc/?s=abc');
+
+    const gemCanonical = await fetch(base + '/gemini', {
+        headers: { 'X-Forwarded-Host': 'gemini.yzwai.cc' },
+        redirect: 'manual'
+    });
+    assert.equal(gemCanonical.status, 301);
+    assert.equal(gemCanonical.headers.get('location'), '/');
+
     const cfgRes = await fetch(base + '/api/public/config');
     assert.equal(cfgRes.status, 200);
     const cfg = await cfgRes.json();
-    assert.equal(cfg.plans.length, 3);
+    assert.equal(cfg.plans.length, 6);
     assert.equal(cfg.settings.extensionDownloadUrl, 'https://gemini.vpss.eu.cc/dl');
 });
 

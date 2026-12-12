@@ -477,7 +477,10 @@ async function applyCard() {
     return result;
 }
 const GEMINI_FALLBACK_PLANS = [
-    { type: 'gemini_pro', name: 'Google AI Pro (Gemini)' },
+    { type: 'gemini_plus', name: 'Google AI Plus 月付 (Gemini)' },
+    { type: 'gemini_plus_annual', name: 'Google AI Plus 年付 (Gemini)' },
+    { type: 'gemini_pro', name: 'Google AI Pro 月付 (Gemini)' },
+    { type: 'gemini_pro_annual', name: 'Google AI Pro 年付 (Gemini)' },
     { type: 'gemini_ultra_5x', name: 'Google AI Ultra 5X (Gemini)' },
     { type: 'gemini_ultra_20x', name: 'Google AI Ultra 20X (Gemini)' }
 ];

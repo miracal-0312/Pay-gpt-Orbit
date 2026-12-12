@@ -19,6 +19,8 @@ function mapGeminiOrder(row) {
         cdkCode: row.cdk_code,
         planType: row.plan_type,
         upstreamPlanId: row.upstream_plan_id,
+        orderMode: row.order_mode || 'new',
+        useExistingCard: Number(row.use_existing_card || 0) === 1,
         countryCode: row.country_code,
         email: row.email || '',
         authMode: row.auth_mode || 'extension',
@@ -44,7 +46,9 @@ function mapGeminiOrder(row) {
         retryReason: row.retry_reason || null,
         errorCode: row.error_code || null,
         errorMessage: row.error_message || null,
-        lockedRegion: upstreamSnapshot?.outcome?.lockedRegion || null,
+        lockedRegion: upstreamSnapshot?.lockedRegion || upstreamSnapshot?.regionConfirm?.lockedRegion || upstreamSnapshot?.outcome?.lockedRegion || null,
+        threeDs: upstreamSnapshot?.threeDs || null,
+        regionConfirm: upstreamSnapshot?.regionConfirm || null,
         paymentAmount: upstreamSnapshot?.payment_amount ?? null,
         paymentCurrency: upstreamSnapshot?.payment_currency || null,
         upstreamSnapshot,
@@ -62,18 +66,20 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
         const logs = Array.isArray(order.logs) ? order.logs : [];
         const tried = Array.isArray(order.triedCardIds) ? order.triedCardIds : [];
         await runExecute(`INSERT INTO gemini_orders (
-            order_no, cdk_code, plan_type, upstream_plan_id, country_code, email, auth_mode,
+            order_no, cdk_code, plan_type, upstream_plan_id, order_mode, use_existing_card, country_code, email, auth_mode,
             status, stage, stage_label, upstream_order_id, upstream_status,
             orbitcard_scope, orbitcard_card_id, card_job_key, card_last4,
             funding_mode, funding_key, funding_amount,
             retry_count, retry_max, tried_card_ids,
             retry_waiting, retry_slot_id, retry_slot_token, retry_push_url, retry_reason,
             error_code, error_message, upstream_snapshot, logs, duration_ms
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
             order.orderNo,
             order.cdkCode,
             order.planType,
             order.upstreamPlanId,
+            order.orderMode || 'new',
+            order.useExistingCard ? 1 : 0,
             order.countryCode,
             order.email || '',
             order.authMode || 'extension',

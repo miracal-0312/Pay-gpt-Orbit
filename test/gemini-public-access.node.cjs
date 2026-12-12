@@ -81,6 +81,18 @@ test('Gemini order lookup with the CDK (directly or as proof) returns the full v
     const withProof = await svc.lookupOrder('GM20261208ABCDEF', { cdk: CDK.toLowerCase() });
     assert.equal(withProof.order.email, 'buyer@gmail.com');
     assert.equal(withProof.order.retrySlot.sessionToken, 'tok_secret');
+    // Public views never leak internal execution logs, card last4, or region details
+    assert.deepEqual(withProof.order.logs, []);
+    assert.deepEqual(withProof.order.events, []);
+    assert.equal(withProof.order.cardLast4, '');
+    assert.equal(withProof.order.countryCode, '');
+
+    // Admin view explicitly opting in retains full diagnostic details
+    const adminView = svc.publicOrderView(retryWaitingOrder(), { includeInternal: true });
+    assert.equal(adminView.cardLast4, '1111');
+    assert.equal(adminView.countryCode, 'JP');
+    assert.equal(adminView.logs.length, 1);
+    assert.equal(adminView.events.length, 1);
 });
 
 test('Gemini retry-card requires the CDK and never runs twice concurrently for one order', async () => {
@@ -103,4 +115,56 @@ test('Gemini retry-card requires the CDK and never runs twice concurrently for o
     const again = await svc.continueCardRetry('GM20261208ABCDEF', { cdk: CDK });
     assert.equal(again.ok, true);
     assert.deepEqual(counts(), { allocations: 1, created: 1 });
+});
+
+test('Same-origin extension session relay validates tokens and updates local slot state', async () => {
+    const slotId = '0123456789abcdef0123456789abcdef';
+    const slotToken = 'A'.repeat(43);
+    const pushedCalls = [];
+    const store = {
+        getGeminiConfig: async () => ({ enabled: true, auto_refund_cdk_on_fail: true, countries: [], default_proxy: '', site_settings: {} }),
+        verifyCdkDetails: async () => ({ cdk_code: CDK, plan_type: 'gemini_pro', used: 0 }),
+        getLatestGeminiOrderByCdk: async () => null,
+        listActiveGeminiOrders: async () => []
+    };
+    const upstream = {
+        createSessionSlot: async () => ({ ok: true, sessionId: slotId, sessionToken: slotToken, expiresAt: Date.now() + 60000 }),
+        pushSessionCookies: async payload => {
+            pushedCalls.push(payload);
+            return { ok: true, session: { hasSession: true, email: payload.email } };
+        },
+        getSessionStatus: async () => ({ ok: true, session: { hasSession: pushedCalls.length > 0, email: pushedCalls[0]?.email || '' } })
+    };
+    const svc = createGeminiRedeemService({ store, upstream, cardBridge: {} });
+    const created = await svc.createRedeemSlot({ cdkCode: CDK });
+    assert.equal(created.ok, true);
+
+    const badToken = await svc.pushExtensionSession({
+        sessionId: slotId,
+        sessionToken: 'B'.repeat(43),
+        email: 'user@gmail.com',
+        cookies: [{ name: 'SID', value: 'x', domain: '.google.com', path: '/' }]
+    });
+    assert.equal(badToken.ok, false);
+    assert.equal(badToken.status, 403);
+    assert.equal(badToken.error, 'SESSION_TOKEN_INVALID');
+
+    const okPush = await svc.pushExtensionSession({
+        sessionId: slotId,
+        sessionToken: slotToken,
+        email: 'user@gmail.com',
+        cookies: [{ name: 'SID', value: 'x', domain: '.google.com', path: '/' }],
+        userAgent: 'Mozilla/5.0',
+        accountCount: 1,
+        authuser: 0
+    });
+    assert.equal(okPush.ok, true);
+    assert.equal(okPush.session.hasSession, true);
+    assert.equal(okPush.session.email, 'user@gmail.com');
+    assert.equal(pushedCalls.length, 1);
+
+    const probe = await svc.probeExtensionSession({ sessionId: slotId, sessionToken: slotToken });
+    assert.equal(probe.ok, true);
+    assert.equal(probe.session.hasSession, true);
+    assert.equal(probe.session.email, 'user@gmail.com');
 });

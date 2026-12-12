@@ -2058,3 +2058,7 @@ details > p { margin-top: 12px; color: var(--muted); font-size: 13px; }
     scroll-behavior: auto !important;
   }
 }
+
+.gemini-3ds-dialog { max-width: 720px; width: min(94vw, 720px); }
+.gemini-3ds-screen-wrap { border: 1px solid var(--border, #334155); border-radius: 10px; overflow: hidden; text-align: center; background: #0f172a; padding: 8px; }
+.gemini-3ds-screen-img { display: block; width: 100%; max-height: 420px; object-fit: contain; cursor: crosshair; background: #fff; border-radius: 6px; margin-bottom: 6px; }

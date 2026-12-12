@@ -114,7 +114,10 @@
 <div class="config-grid">
 <label>Gemini 补款模式<select id="geminiFundingMode"><option value="diff">差额补款（推荐：仅补足 目标金额 - 当前余额）</option><option value="fixed">独立定额补款（不足时按 Gemini 套餐额补款）</option><option value="none">仅校验不补款（只选当前余额足够的卡）</option></select></label>
 <label>补款预留缓冲（USD，可选）<input id="geminiFundingBuffer" inputmode="decimal" maxlength="10" placeholder="0.00"></label>
-<label>Google AI Pro 目标金额（USD）<input id="geminiPricePro" inputmode="decimal" maxlength="10" placeholder="20.00" required></label>
+<label>Google AI Plus 月付目标金额（USD）<input id="geminiPricePlus" inputmode="decimal" maxlength="10" placeholder="10.00" required></label>
+<label>Google AI Plus 年付目标金额（USD）<input id="geminiPricePlusAnnual" inputmode="decimal" maxlength="10" placeholder="100.00" required></label>
+<label>Google AI Pro 月付目标金额（USD）<input id="geminiPricePro" inputmode="decimal" maxlength="10" placeholder="20.00" required></label>
+<label>Google AI Pro 年付目标金额（USD）<input id="geminiPriceProAnnual" inputmode="decimal" maxlength="10" placeholder="200.00" required></label>
 <label>Google AI Ultra 5X 目标金额（USD）<input id="geminiPriceUltra5x" inputmode="decimal" maxlength="10" placeholder="125.00" required></label>
 <label>Google AI Ultra 20X 目标金额（USD）<input id="geminiPriceUltra20x" inputmode="decimal" maxlength="10" placeholder="250.00" required></label>
 </div>
@@ -123,10 +126,15 @@
 <label class="check"><input id="geminiAutoRefund" type="checkbox">最终失败时自动退回 CDK（保持未使用状态）</label>
 </div>
 </div>
-<div class="config-section"><h3>3. 出口代理与支持地区</h3>
+<div class="config-section"><h3>3. 出口代理、锁区确认策略与支持地区</h3>
 <div class="config-grid">
-<label>默认出口代理（可选，各国未单独配置时生效）<input id="geminiDefaultProxy" type="text" placeholder="http://user:pass@host:port 或 socks5://..."></label>
-<label>允许自动切区白名单（两位国家码逗号分隔，留空不限）<input id="geminiAllowedRegions" type="text" maxlength="160" placeholder="如 BO,PH,JP,US（锁区不在列表内将自动退次）"></label>
+<label>默认出口代理（可选，各国未单独配置时生效）<input id="geminiDefaultProxy" type="text" placeholder="http:// / socks5:// / sk5:// 或 host:port:user:pass"></label>
+<label>允许自动切区白名单（两位国家码逗号分隔，留空不限）<input id="geminiAllowedRegions" type="text" maxlength="160" placeholder="如 BO,PH,JP,US（配合锁区策略生效）"></label>
+<label>账号支付锁区处理策略<select id="geminiRegionLockPolicy"><option value="confirm">暂停等待确认（confirm · 默认推荐，发送 Telegram 告警）</option><option value="confirm_outside_allowed">白名单内自动继续，白名单外暂停确认（confirm_outside_allowed）</option><option value="auto">自动切换至锁定地区（auto，配白名单时白名单外拦截退次）</option><option value="reject">遇到锁区立即中止并退次（reject）</option></select></label>
+<label>锁区等待确认超时（秒，30–1200，默认 600）<input id="geminiRegionConfirmTimeoutSec" type="number" min="30" max="1200" step="10" placeholder="600"></label>
+</div>
+<div class="checkbox-grid">
+<label class="check"><input id="geminiAllowUserRegionConfirm" type="checkbox">允许前台用户自行确认按锁定地区继续（默认关闭，仅管理员审批以防跨区价差）</label>
 </div>
 <div class="table-wrap"><table><thead><tr><th>启用</th><th>地区</th><th>币种</th><th>专属出口代理（可选）</th></tr></thead><tbody id="geminiCountryRows"><tr><td colspan="4">加载中…</td></tr></tbody></table></div>
 </div>
@@ -290,4 +298,26 @@
 <p id="cardAvailabilityError" class="cdk-status-error" role="alert"></p>
 <div class="row"><button type="submit">保存状态</button><button id="cancelCardAvailability" type="button" class="secondary">取消</button></div>
 </fieldset></form></dialog>
+<dialog id="gemini3dsDialog" class="cdk-status-dialog gemini-3ds-dialog" aria-labelledby="gemini3dsTitle">
+<div class="stack">
+<div class="row between"><div><h2 id="gemini3dsTitle">Gemini 3DS 实时安全验证</h2><code id="gemini3dsOrderNo"></code></div><span id="gemini3dsPhasePill" class="pill pending">加载中</span></div>
+<p id="gemini3dsMessage" class="muted">正在获取 3DS 验证状态…</p>
+<div id="gemini3dsScreenWrap" class="gemini-3ds-screen-wrap" hidden>
+<img id="gemini3dsScreenImg" class="gemini-3ds-screen-img" alt="3DS 实时画面">
+<small class="muted">可直接点击画面中任意按钮/控件发送坐标点击</small>
+</div>
+<div id="gemini3dsOtpRow" class="row" hidden>
+<input id="gemini3dsOtpInput" type="text" maxlength="32" placeholder="输入 3DS OTP 验证码">
+<button id="gemini3dsSubmitOtp" type="button">提交验证码</button>
+</div>
+<div id="gemini3dsDynamicButtons" class="row"></div>
+<div class="row">
+<button id="gemini3dsClickContinue" type="button">点击验证（CONTINUE）</button>
+<button id="gemini3dsAppContinue" type="button" class="secondary">App 已确认，继续</button>
+<button id="gemini3dsRefresh" type="button" class="secondary">刷新画面</button>
+<button id="gemini3dsCancel" type="button" class="secondary">取消 3DS</button>
+<button id="gemini3dsClose" type="button" class="secondary">关闭窗口</button>
+</div>
+</div>
+</dialog>
 </body></html>

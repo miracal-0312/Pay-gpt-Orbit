@@ -10,6 +10,10 @@ const state = {
   activeCdk: null,
   orderPollTimer: null,
   slotPollTimer: null,
+  threeDsPollTimer: null,
+  threeDsOrderNo: null,
+  threeDsScreenshotVersion: -1,
+  threeDsImageDataUrl: '',
   extConnected: false,
   extInfo: null,
   extPending: new Map(),
@@ -29,28 +33,6 @@ function esc(s) {
 function fmtTime(iso) {
   if (!iso) return '-';
   try { return new Date(iso).toLocaleString('zh-CN', { hour12: false }); } catch { return iso; }
-}
-
-function fmtDuration(ms) {
-  if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return '-';
-  const sec = Math.max(0, Math.round(Number(ms) / 1000));
-  if (sec < 60) return `${sec} 秒`;
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return s ? `${m} 分 ${s} 秒` : `${m} 分`;
-}
-
-function orderDurationText(order) {
-  let ms = order?.durationMs;
-  if ((ms === null || ms === undefined) && order?.createdAt) {
-    const start = new Date(order.createdAt).getTime();
-    const end = ['SUCCESS', 'FAILED', 'CANCELLED'].includes(order.status) && (order.finishedAt || order.updatedAt)
-      ? new Date(order.finishedAt || order.updatedAt).getTime()
-      : Date.now();
-    if (Number.isFinite(start) && Number.isFinite(end)) ms = Math.max(0, end - start);
-  }
-  const text = fmtDuration(ms);
-  return ['PENDING', 'SUBMITTING', 'RUNNING'].includes(order?.status) ? `已用时 ${text}` : text;
 }
 
 function toast(msg, kind = 'info') {
@@ -73,7 +55,7 @@ async function api(url, opts = {}) {
   return data;
 }
 
-// ---------- Extension Bridge (KC-GPAY-HH) ----------
+// ---------- Extension Bridge (Hajimi) ----------
 window.addEventListener('message', (e) => {
   if (e.source !== window || e.data?.source !== 'gp-platform-ext') return;
   if (e.data.type === 'GP_EXT_READY') {
@@ -194,125 +176,249 @@ function renderPlanCard(p, index) {
   `;
 }
 
-function renderFailureRecovery(order) {
-  if (!order || order.status !== 'FAILED') return '';
-  const code = String(order.errorCode || '').toUpperCase();
-  const msg = String(order.errorMessage || '');
-  const retryBtn = order.cdkRefunded && order.cdkCode
-    ? `<div class="recovery-actions"><button class="btn btn-primary btn-sm" type="button" data-retry-cdk="${esc(order.cdkCode)}">使用原 CDK 重新兑换 🐾</button></div>`
+function briefFailureMessage(order) {
+  const code = String(order?.errorCode || '').toUpperCase();
+  const msg = String(order?.errorMessage || '');
+  if (code === 'VERIFY_IDENTITY' || code === 'CARD_NUMBER_FIELD_NOT_FOUND' || /Verify it'?s you/i.test(msg)) {
+    return '订阅未成功：Google 账号需要完成身份验证，请先访问 payments.google.com 验证后重试。';
+  }
+  if (code === 'REGION_CONFIRM_TIMEOUT') {
+    return '订阅未成功：账号锁区等待确认超时已自动中止，请重新提交或先关闭旧付款资料后重试。';
+  }
+  if (code === 'REGION_LOCKED' || /付款资料.*锁|支付资料.*限/.test(msg)) {
+    return '订阅未成功：账号付款资料受地区限制，请按教程关闭旧付款资料后重试。';
+  }
+  if (code === 'UPGRADE_ANNUAL_NOT_SUPPORTED') {
+    return '订阅未成功：Ultra 套餐仅支持月付，不支持升级年付。';
+  }
+  if (code === 'UPGRADE_PLAN_MISMATCH') {
+    return '订阅未成功：账号当前订阅档位与所选年付升级套餐不一致，请确认后重试。';
+  }
+  if (code === 'ALREADY_ANNUAL') {
+    return '订阅未成功：该 Google 账号当前已是年付方案。';
+  }
+  if (code === 'CHARGE_PENDING_CHECK') {
+    return '已提交扣款但未收到最终开通确认。Google Pay「活动」里的「待处理」仅为预授权、不代表已开通，请先核对 one.google.com。';
+  }
+  if (code === 'SUBSCRIBE_COUNTRY_MISMATCH') {
+    return '订阅未成功：Google Play 账号地区与当前通道地区不匹配，请联系客服或稍后重试。';
+  }
+  if (code === 'PLAY_AUTH_401') {
+    return '订阅未成功：Google 结算登录态已失效，请重新推送最新登录态后再提交。';
+  }
+  if (code === 'WALLET_ACCOUNT_FORBIDDEN') {
+    return '订阅未成功：该 Google 账号付款资料受限，请检查 pay.google.com 或更换账号。';
+  }
+  if (code.startsWith('SUBSCRIBE_REAUTH_') || code === 'SUBSCRIBE_2FA_REQUIRED') {
+    return '订阅未成功：Google Play 结账触发二次验密或 2FA，请先在浏览器完成验证或在提交时填写可选密码/2FA 密钥后重试。';
+  }
+  if (code === 'EMAIL_FAIL_LIMIT_REACHED') {
+    return '订阅未成功：该 Google 账号累计失败次数已达上限，请更换其他账号重试。';
+  }
+  if (code === 'CARD_3DS_REQUIRED') {
+    return '订阅未成功：3DS 安全验证未完成或已超时，请重新兑换并在弹出 3DS 验证面板时完成确认。';
+  }
+  if (code === 'ALREADY_SUBSCRIBED') {
+    return '订阅未成功：该 Google 账号当前已有生效中的订阅。';
+  }
+  return '订阅未成功，请稍后重试或联系客服处理。';
+}
+
+function fmtCountdown(expiresAt) {
+  if (!expiresAt) return '';
+  const ms = Date.parse(expiresAt) - Date.now();
+  if (!Number.isFinite(ms)) return '';
+  if (ms <= 0) return '即将超时';
+  const sec = Math.ceil(ms / 1000);
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `剩余 ${m} 分 ${s} 秒` : `剩余 ${s} 秒`;
+}
+
+function renderThreeDsPanel(order) {
+  if (!order || order.stage !== 'AWAITING_3DS' || order.status !== 'RUNNING') return '';
+  if (order.redacted || !order.threeDs) {
+    return `
+      <div class="notice-bar notice-mb notice-warn">
+        <span class="notice-tag tag-warn">3DS 验证</span>
+        <span>发卡行触发 3DS 安全验证，请使用对应 CDK 查询以完成在线验证。</span>
+      </div>
+    `;
+  }
+  const td = order.threeDs;
+  const phaseMap = {
+    VERIFY_PROMPT: '步骤 1：打开银行验证窗',
+    CHALLENGE_OPEN: '步骤 2：完成银行安全验证',
+    VERIFYING: '步骤 3：等待 Google 确认结果'
+  };
+  const phaseLabel = phaseMap[td.phase] || td.phase || '3DS 安全验证';
+  const cd = fmtCountdown(td.expiresAt);
+  const imgHtml = state.threeDsImageDataUrl
+    ? `<div class="tds-screen-wrap">
+        <img id="tds-screen-img" class="tds-screen-img" src="${esc(state.threeDsImageDataUrl)}" alt="3DS 实时验证画面" data-tds-click-screen="1">
+        <div class="tds-screen-tip">提示：可直接点击画面中任意按钮或选项，系统将同步点击对应位置</div>
+      </div>`
+    : (td.hasScreenshot ? '<div class="field-hint">正在加载实时验证画面...</div>' : '');
+
+  const dynamicBtns = (Array.isArray(td.buttons) ? td.buttons : [])
+    .filter((b) => !(td.phase === 'VERIFY_PROMPT' && /^continue$/i.test(String(b).trim())))
+    .map((label) => `<button class="btn btn-secondary btn-sm" type="button" data-tds-action="click_button" data-tds-label="${esc(label)}">${esc(label)}</button>`)
+    .join('');
+
+  const otpHtml = td.hasCodeInput
+    ? `<div class="tds-otp-row">
+        <input id="tds-otp-input" class="input mono" type="text" maxlength="32" autocomplete="one-time-code" placeholder="请输入短信 / 邮箱收到的 3DS 验证码">
+        <button class="btn btn-primary btn-sm" type="button" data-tds-action="submit_code">提交验证码</button>
+      </div>`
     : '';
 
-  if (code === 'VERIFY_IDENTITY' || code === 'CARD_NUMBER_FIELD_NOT_FOUND' || /Verify it'?s you/i.test(msg)) {
-    return `
-      <div class="recovery-box recovery-warn">
-        <div class="recovery-title">🛡️ 如何快速解决 Google 身份验证（Verify it's you）？</div>
-        <ol class="recovery-steps">
-          <li>在当前浏览器打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">Google 付款中心 ↗</a> 与 <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">账号安全中心 ↗</a>（确认已登录目标 Google 账号）；</li>
-          <li>若弹出「验证您的身份 / Verify it's you」或安全提醒，请先手动完成验证并点击「是我本人」；</li>
-          <li>确认可正常打开付款中心后，点击下方按钮回到兑换流程，用 <strong>Hajimi</strong> 插件重新推送最新登录态即可。</li>
-        </ol>
-        ${retryBtn}
+  return `
+    <div class="tds-panel" id="three-ds-panel" data-order-no="${esc(order.orderNo)}">
+      <div class="tds-panel-head">
+        <div class="tds-meta-row">
+          <span class="pill pill-warn">3DS 安全验证</span>
+          <strong>${esc(phaseLabel)}</strong>
+        </div>
+        ${cd ? `<span class="muted mono" id="tds-countdown">${esc(cd)}</span>` : ''}
       </div>
-    `;
-  }
+      <p class="tds-prompt">${esc(td.message || td.prompt || '发卡行触发 3DS 安全验证，请按提示完成验证。')}</p>
+      ${imgHtml}
+      ${otpHtml}
+      <div class="tds-actions">
+        ${td.phase === 'VERIFY_PROMPT' ? '<button class="btn btn-primary btn-sm" type="button" data-tds-action="click_continue">点击验证（打开银行验证窗）</button>' : ''}
+        ${dynamicBtns}
+        <button class="btn btn-secondary btn-sm" type="button" data-tds-action="continue">已在银行 App 确认，继续</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-tds-action="refresh">刷新画面</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-tds-action="cancel">取消验证</button>
+      </div>
+    </div>
+  `;
+}
 
-  if (code === 'REGION_LOCKED' || /付款资料.*锁|支付资料.*限/.test(msg)) {
+function renderRegionConfirmPanel(order) {
+  if (!order || order.stage !== 'AWAITING_REGION_CONFIRM' || order.status !== 'RUNNING') return '';
+  const rc = order.regionConfirm;
+  const locked = rc?.lockedRegion || order.lockedRegion || '';
+  if (order.redacted || !rc) {
     return `
-      <div class="recovery-box recovery-warn">
-        <div class="recovery-title">🌍 账号付款资料锁区？1 分钟关闭旧付款资料</div>
-        <ol class="recovery-steps">
-          <li>打开 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">Google 付款资料设置 ↗</a>，滑到页面最底部点击「关闭付款资料（Close payments profile）」；</li>
-          <li>验证密码并任选原因确认关闭（顶部若有多个付款资料，请逐个关闭）；</li>
-          <li>完成后访问 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com ↗</a> 刷新一下，再点击下方按钮重新推送账号提交。</li>
-        </ol>
-        ${retryBtn}
+      <div class="notice-bar notice-mb notice-warn">
+        <span class="notice-tag tag-warn">锁区待确认</span>
+        <span>检测到账号支付资料锁区${locked ? `（${esc(locked)}）` : ''}，正在等待确认。</span>
       </div>
     `;
   }
-
-  if (code === 'CARD_3DS_REQUIRED' || /\b3DS\b/i.test(msg)) {
-    return `
-      <div class="recovery-box">
-        <div class="recovery-title">💳 触发发卡行 3DS 验证说明</div>
-        <p class="recovery-note">自动开通引擎无法代为点击银行 3DS 弹窗，系统已自动退回您的 CDK 且未扣款。您可以直接点击下方重试，或联系客服协助切换免 3DS 通道。</p>
-        ${retryBtn}
+  const cd = fmtCountdown(rc.expiresAt);
+  const canContinue = Boolean(rc.allowUserConfirm && locked);
+  return `
+    <div class="rc-panel" id="region-confirm-panel" data-order-no="${esc(order.orderNo)}">
+      <div class="rc-panel-head">
+        <div class="tds-meta-row">
+          <span class="pill pill-warn">账号支付锁区</span>
+          ${locked ? `<span class="rc-region-badge">锁定地区：${esc(locked)}</span>` : ''}
+        </div>
+        ${cd ? `<span class="muted mono">${esc(cd)}</span>` : ''}
       </div>
-    `;
-  }
-
-  if (retryBtn) {
-    return `
-      <div class="recovery-box">
-        <div class="recovery-title">🔄 您的 CDK 已自动退回</div>
-        <p class="recovery-note">本次未消耗兑换码，排查完账号状态后可直接点击下方按钮重新发起兑换。</p>
-        ${retryBtn}
+      <p class="tds-prompt">${esc(rc.message || `检测到该 Google 账号支付资料已锁定在 ${locked || '其他地区'}，仅允许按锁定地区继续提交或取消订单。`)}</p>
+      ${!canContinue ? '<div class="field-hint">系统已通知管理员审核是否按锁定地区继续扣款；如您希望先关闭旧付款资料再换区重试，可直接点击下方取消订单（不扣款并退回 CDK）。</div>' : ''}
+      <div class="rc-actions">
+        ${canContinue ? `<button class="btn btn-primary btn-sm" type="button" data-rc-action="continue" data-rc-region="${esc(locked)}">确认按锁定地区 ${esc(locked)} 继续付款</button>` : ''}
+        <button class="btn btn-ghost btn-sm" type="button" data-rc-action="cancel">取消本次订单</button>
       </div>
-    `;
-  }
-  return '';
+    </div>
+  `;
 }
 
 function renderOrderCard(order) {
   const statusMap = {
-    PENDING: { cls: 'pill-warn', text: '排队等待', pct: 20 },
-    SUBMITTING: { cls: 'pill-warn', text: '提交中', pct: 30 },
-    RUNNING: { cls: 'pill-accent', text: '自动开通中', pct: 65 },
-    SUCCESS: { cls: 'pill-ok', text: '开通成功', pct: 100 },
-    FAILED: { cls: 'pill-bad', text: '开通失败', pct: 100 },
-    CANCELLED: { cls: 'pill-bad', text: '已取消', pct: 100 }
+    PENDING: { cls: 'pill-warn', text: '排队等待', title: '正在排队处理订阅...', pct: 20, running: true },
+    SUBMITTING: { cls: 'pill-warn', text: '提交中', title: '正在提交订阅请求...', pct: 30, running: true },
+    RUNNING: { cls: 'pill-accent', text: '开通中', title: '正在为您开通订阅...', pct: 65, running: true },
+    SUCCESS: { cls: 'pill-ok', text: '订阅成功', title: '订阅已成功激活', pct: 100, running: false },
+    FAILED: { cls: 'pill-bad', text: '订阅失败', title: '订阅未能成功开通', pct: 100, running: false },
+    CANCELLED: { cls: 'pill-bad', text: '已取消', title: '订单已取消', pct: 100, running: false }
   };
-  const meta = statusMap[order.status] || { cls: 'pill-accent', text: order.status, pct: 50 };
-  const eventsHtml = (order.events || []).map((ev) => `
-    <div class="tl-item">
-      <span class="tl-time">${esc(fmtTime(ev.at))}</span>
-      <strong>${esc(ev.detail || ev.stage)}</strong>
-    </div>
-  `).join('');
+  const baseMeta = statusMap[order.status] || { cls: 'pill-accent', text: '处理中', title: '正在处理订阅...', pct: 50, running: true };
+  const meta = { ...baseMeta };
+  if (order.status === 'RUNNING' && order.stage === 'AWAITING_3DS') {
+    meta.cls = 'pill-warn';
+    meta.text = '等待 3DS 验证';
+    meta.title = '请完成发卡行 3DS 安全验证';
+    meta.pct = 80;
+  } else if (order.status === 'RUNNING' && order.stage === 'AWAITING_REGION_CONFIRM') {
+    meta.cls = 'pill-warn';
+    meta.text = '锁区待确认';
+    meta.title = order.lockedRegion ? `账号锁区（${order.lockedRegion}）待确认` : '账号锁区待确认';
+    meta.pct = 50;
+  }
+  const fillStateCls = order.status === 'FAILED'
+    ? ' fill-bad'
+    : order.status === 'SUCCESS'
+      ? ' fill-ok'
+      : meta.running
+        ? ' fill-running'
+        : '';
+
+  let resultBannerHtml = '';
+  if (order.stage === 'CARD_RETRY_NEED_SESSION') {
+    resultBannerHtml = `
+      <div class="notice-bar notice-mb">
+        <span class="notice-tag">继续开通</span>
+        <span>请点开右上角浏览器扩展，点击「推送选中账号」继续完成订阅。</span>
+      </div>
+    `;
+  } else if (order.stage === 'AWAITING_3DS' && order.status === 'RUNNING') {
+    resultBannerHtml = renderThreeDsPanel(order);
+  } else if (order.stage === 'AWAITING_REGION_CONFIRM' && order.status === 'RUNNING') {
+    resultBannerHtml = renderRegionConfirmPanel(order);
+  } else if (meta.running) {
+    resultBannerHtml = `
+      <div class="notice-bar notice-mb">
+        <span class="notice-tag">开通中</span>
+        <span>正在为您自动开通 Google AI 订阅，请耐心等待，结果将在此自动更新。</span>
+      </div>
+    `;
+  } else if (order.status === 'SUCCESS') {
+    resultBannerHtml = `
+      <div class="notice-bar notice-mb notice-ok">
+        <span class="notice-tag tag-ok">订阅成功</span>
+        <span>Google AI 订阅已成功激活！请前往 <a href="https://gemini.google.com" target="_blank" rel="noopener" class="ok-link">gemini.google.com</a> 或 <a href="https://one.google.com" target="_blank" rel="noopener" class="ok-link">one.google.com</a> 刷新确认会员权益。</span>
+      </div>
+    `;
+  } else if (order.status === 'FAILED') {
+    const retryBtn = order.cdkRefunded && order.cdkCode
+      ? `<div class="order-retry-wrap"><button class="btn btn-primary btn-sm" type="button" data-retry-cdk="${esc(order.cdkCode)}">使用原 CDK 重新兑换 🐾</button></div>`
+      : '';
+    resultBannerHtml = `
+      <div class="notice-bar notice-mb notice-bad">
+        <span class="notice-tag tag-bad">订阅失败</span>
+        <span>${esc(briefFailureMessage(order))}${order.cdkRefunded ? ' 您的 CDK 已自动退回，可重新兑换。' : ''}</span>
+      </div>
+      ${retryBtn}
+    `;
+  } else if (order.status === 'CANCELLED') {
+    resultBannerHtml = `
+      <div class="notice-bar notice-mb notice-bad">
+        <span class="notice-tag tag-bad">已取消</span>
+        <span>该订阅订单已取消。</span>
+      </div>
+    `;
+  }
 
   return `
     <div class="order-status-card">
       <div class="order-head">
         <div>
           <span class="pill ${meta.cls}">${esc(meta.text)}</span>
-          <strong class="order-stage-title">${esc(order.stageLabel || meta.text)}</strong>
+          <strong class="order-stage-title">${esc(meta.title)}</strong>
         </div>
         <span class="muted mono">订单号：${esc(order.orderNo)}</span>
       </div>
 
       <div class="progress-bar-wrap">
-        <div class="progress-bar-fill pct-${meta.pct}${order.status === 'FAILED' ? ' fill-bad' : order.status === 'SUCCESS' ? ' fill-ok' : ''}"></div>
+        <div class="progress-bar-fill pct-${meta.pct}${fillStateCls}"></div>
       </div>
 
-      <div class="order-grid">
-        <div class="order-cell"><span>兑换码</span><strong class="mono">${esc(order.cdkCode)}</strong></div>
-        <div class="order-cell"><span>订阅套餐</span><strong>${esc(order.planName)}</strong></div>
-        <div class="order-cell"><span>Google 账号</span><strong class="mono">${esc(order.email || '同步中')}</strong></div>
-        <div class="order-cell"><span>执行用时</span><strong>${esc(orderDurationText(order))}</strong></div>
-      </div>
-
-      ${order.stage === 'CARD_RETRY_NEED_SESSION' ? `
-        <div class="notice-bar notice-mb">
-          <span class="notice-tag">自动换卡重试</span>
-          <span>原支付卡异常，系统正在为您自动切换备用卡重试订阅（如未自动同步，请点开右上角浏览器扩展点击「推送选中账号」即可继续）。</span>
-        </div>
-      ` : ''}
-
-      ${order.status === 'FAILED' ? `
-        <div class="notice-bar notice-mb ${(order.errorCode === 'REGION_LOCKED' || order.errorCode === 'VERIFY_IDENTITY') ? 'notice-warn' : 'notice-bad'}">
-          <span class="notice-tag ${(order.errorCode === 'REGION_LOCKED' || order.errorCode === 'VERIFY_IDENTITY') ? 'tag-warn' : 'tag-bad'}">${order.errorCode === 'REGION_LOCKED' ? `锁区拦截${order.lockedRegion ? ` (${esc(order.lockedRegion)})` : ''}` : order.errorCode === 'VERIFY_IDENTITY' ? '需要身份验证' : '失败原因'}</span>
-          <span>${esc((order.errorMessage || order.stageLabel || order.errorCode || '执行异常').replace(/[（(]\s*不退(?:还)?次数\s*[）)]/g, '').trim())}${order.cdkRefunded ? ' · 您的 CDK 已自动释放，可重新提交兑换。' : ''}</span>
-        </div>
-        ${renderFailureRecovery(order)}
-      ` : ''}
-
-      ${order.status === 'SUCCESS' ? `
-        <div class="notice-bar notice-mb notice-ok">
-          <span class="notice-tag tag-ok">开通完成</span>
-          <span>Google AI 订阅已成功激活！请前往 <a href="https://gemini.google.com" target="_blank" rel="noopener" class="ok-link">gemini.google.com</a> 或 <a href="https://one.google.com" target="_blank" rel="noopener" class="ok-link">one.google.com</a> 刷新确认会员权益。</span>
-        </div>
-      ` : ''}
-
-      <div class="timeline">${eventsHtml || '<div class="muted">等待执行事件...</div>'}</div>
+      ${resultBannerHtml}
     </div>
   `;
 }
@@ -396,6 +502,41 @@ async function handleVerifyCdk() {
   }
 }
 
+function setupOrderModeUi(plan) {
+  const box = $('order-mode-box');
+  const select = $('order-mode-select');
+  const reuseWrap = $('use-existing-card-wrap');
+  const reuseChk = $('use-existing-card');
+  const last4Wrap = $('existing-card-last4-wrap');
+  const last4Input = $('existing-card-last4');
+  if (!box || !select) return;
+  const modes = Array.isArray(plan?.supportedOrderModes) && plan.supportedOrderModes.length ? plan.supportedOrderModes : ['new'];
+  const labels = {
+    new: '新账号开通（默认，自动匹配卡池绑卡）',
+    upgrade_annual: '已订阅同套餐升级年付（upgrade_annual）',
+    upgrade_ultra: '已订阅账号升级 Ultra（upgrade_ultra）'
+  };
+  select.innerHTML = modes.map((m) => `<option value="${esc(m)}">${esc(labels[m] || m)}</option>`).join('');
+  select.value = 'new';
+  if (reuseChk) reuseChk.checked = false;
+  if (last4Input) last4Input.value = '';
+  last4Wrap?.classList.add('hidden');
+  const hasUpgrade = modes.length > 1;
+  box.classList.toggle('hidden', !hasUpgrade);
+  reuseWrap?.classList.add('hidden');
+}
+
+function updateOrderModeControls() {
+  const mode = $('order-mode-select')?.value || 'new';
+  const isUpgrade = mode === 'upgrade_annual' || mode === 'upgrade_ultra';
+  const reuseWrap = $('use-existing-card-wrap');
+  const reuseChk = $('use-existing-card');
+  const last4Wrap = $('existing-card-last4-wrap');
+  if (reuseWrap) reuseWrap.classList.toggle('hidden', !isUpgrade);
+  if (!isUpgrade && reuseChk) reuseChk.checked = false;
+  if (last4Wrap) last4Wrap.classList.toggle('hidden', !(isUpgrade && reuseChk?.checked));
+}
+
 async function enterStep2() {
   if (!state.verified) return;
   const btn = $('btn-to-step-2');
@@ -411,6 +552,9 @@ async function enterStep2() {
     $('session-ready-bar').classList.add('hidden');
     $('s2-cdk').textContent = state.verified.cdk.code;
     $('s2-plan').textContent = state.verified.plan.name;
+    setupOrderModeUi(state.verified.plan);
+    if ($('google-password')) $('google-password').value = '';
+    if ($('totp-secret')) $('totp-secret').value = '';
 
     if (res.slot.sessionId && res.slot.sessionToken) {
       try {
@@ -478,7 +622,7 @@ async function handleExtSync(email, btn) {
     const pushed = await callExt('GP_EXT_SYNC_SLOT', {
       sessionId: state.slot.sessionId,
       sessionToken: state.slot.sessionToken,
-      endpoint: '',
+      endpoint: `${location.origin}/api/session/${encodeURIComponent(state.slot.sessionId)}`,
       email
     }, 25000);
     if (pushed?.ok) {
@@ -523,17 +667,33 @@ async function handleManualCookies() {
 
 async function handleSubmitRedeem() {
   if (!state.verified || !state.slot) return;
+  const orderMode = $('order-mode-select')?.value || 'new';
+  const useExistingCard = Boolean($('use-existing-card')?.checked && orderMode !== 'new');
+  const cardLast4 = useExistingCard ? String($('existing-card-last4')?.value || '').trim() : '';
+  if (useExistingCard && cardLast4 && !/^\d{4}$/.test(cardLast4)) {
+    return toast('已绑卡尾号须为 4 位纯数字（或留空）', 'bad');
+  }
+  const googlePassword = String($('google-password')?.value || '');
+  const totpSecret = String($('totp-secret')?.value || '').trim();
   const btn = $('btn-submit-redeem');
   btn.disabled = true;
-  btn.textContent = '正在调度卡池并提交开通...';
+  btn.textContent = useExistingCard ? '正在提交升级订阅...' : '正在调度卡池并提交开通...';
   try {
+    const body = {
+      cdkCode: state.verified.cdk.code,
+      slotId: state.slot.id,
+      orderMode,
+      useExistingCard,
+      ...(cardLast4 ? { cardLast4 } : {}),
+      ...(googlePassword ? { googlePassword } : {}),
+      ...(totpSecret ? { totpSecret } : {})
+    };
     const res = await api('/api/public/redeem', {
       method: 'POST',
-      body: JSON.stringify({
-        cdkCode: state.verified.cdk.code,
-        slotId: state.slot.id
-      })
+      body: JSON.stringify(body)
     });
+    if ($('google-password')) $('google-password').value = '';
+    if ($('totp-secret')) $('totp-secret').value = '';
     toast('订单已提交，正在为您自动开通订阅', 'ok');
     showLiveOrder(res.order);
   } catch (err) {
@@ -544,10 +704,129 @@ async function handleSubmitRedeem() {
   }
 }
 
+function stopThreeDsPolling() {
+  if (state.threeDsPollTimer) {
+    clearInterval(state.threeDsPollTimer);
+    state.threeDsPollTimer = null;
+  }
+}
+
 function stopOrderPolling() {
+  stopThreeDsPolling();
   if (state.orderPollTimer) {
     clearInterval(state.orderPollTimer);
     state.orderPollTimer = null;
+  }
+}
+
+async function fetchThreeDsScreenshot(orderNo, force = false) {
+  if (!state.activeCdk) return;
+  const ver = state.activeOrder?.threeDs?.screenshotVersion ?? 0;
+  if (!force && state.threeDsOrderNo === orderNo && state.threeDsScreenshotVersion === ver && state.threeDsImageDataUrl) {
+    return;
+  }
+  try {
+    const res = await api(`/api/public/orders/${encodeURIComponent(orderNo)}/3ds/screenshot?cdk=${encodeURIComponent(state.activeCdk)}&format=base64`);
+    if (res?.dataUrl) {
+      state.threeDsOrderNo = orderNo;
+      state.threeDsScreenshotVersion = res.screenshotVersion ?? ver;
+      state.threeDsImageDataUrl = res.dataUrl;
+      const img = $('tds-screen-img');
+      if (img) {
+        img.src = res.dataUrl;
+      } else if (state.activeOrder?.stage === 'AWAITING_3DS') {
+        renderLiveOrderPreserveOtp(state.activeOrder);
+      }
+    }
+  } catch { /* ignore transient */ }
+}
+
+function renderLiveOrderPreserveOtp(order) {
+  const prevOtpEl = $('tds-otp-input');
+  const prevOtpVal = prevOtpEl ? prevOtpEl.value : '';
+  const hadFocus = Boolean(prevOtpEl && document.activeElement === prevOtpEl);
+  $('live-order-box').innerHTML = renderOrderCard(order);
+  if (prevOtpVal && $('tds-otp-input')) {
+    $('tds-otp-input').value = prevOtpVal;
+    if (hadFocus) $('tds-otp-input').focus();
+  }
+}
+
+function startThreeDsPolling(orderNo) {
+  if (!state.activeCdk) return;
+  if (state.threeDsPollTimer && state.threeDsOrderNo === orderNo) return;
+  stopThreeDsPolling();
+  state.threeDsOrderNo = orderNo;
+  const pollThreeDs = async () => {
+    if (!state.activeOrder || state.activeOrder.orderNo !== orderNo || state.activeOrder.stage !== 'AWAITING_3DS') {
+      stopThreeDsPolling();
+      return;
+    }
+    try {
+      const res = await api(`/api/public/orders/${encodeURIComponent(orderNo)}/3ds?cdk=${encodeURIComponent(state.activeCdk)}`);
+      if (res?.threeDs) {
+        const prev = state.activeOrder.threeDs || {};
+        const next = res.threeDs;
+        state.activeOrder = { ...state.activeOrder, threeDs: next };
+        const structureChanged = prev.phase !== next.phase
+          || Boolean(prev.hasCodeInput) !== Boolean(next.hasCodeInput)
+          || JSON.stringify(prev.buttons || []) !== JSON.stringify(next.buttons || [])
+          || prev.message !== next.message;
+        if (structureChanged) {
+          renderLiveOrderPreserveOtp(state.activeOrder);
+        } else if ($('tds-countdown')) {
+          $('tds-countdown').textContent = fmtCountdown(next.expiresAt);
+        }
+        if (next.hasScreenshot && (next.screenshotVersion !== state.threeDsScreenshotVersion || !state.threeDsImageDataUrl)) {
+          await fetchThreeDsScreenshot(orderNo, true);
+        }
+      }
+    } catch { /* ignore transient */ }
+  };
+  pollThreeDs();
+  state.threeDsPollTimer = setInterval(pollThreeDs, 2000);
+}
+
+async function handleThreeDsAction(orderNo, payload, btn) {
+  if (!state.activeCdk) return toast('请使用 CDK 验证后执行 3DS 操作', 'bad');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/public/orders/${encodeURIComponent(orderNo)}/3ds/action`, {
+      method: 'POST',
+      body: JSON.stringify({ cdk: state.activeCdk, ...payload })
+    });
+    if (res?.threeDs && state.activeOrder?.orderNo === orderNo) {
+      state.activeOrder = { ...state.activeOrder, threeDs: res.threeDs };
+      renderLiveOrderPreserveOtp(state.activeOrder);
+    }
+    toast(payload.action === 'cancel' ? '已提交取消 3DS 验证' : '操作已发送，正在同步最新验证画面...', 'ok');
+    setTimeout(() => fetchThreeDsScreenshot(orderNo, true), 900);
+  } catch (err) {
+    toast(err.message, 'bad');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleRegionConfirmAction(orderNo, action, confirmRegion, btn) {
+  if (!state.activeCdk) return toast('请使用 CDK 验证后执行操作', 'bad');
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/api/public/orders/${encodeURIComponent(orderNo)}/region-confirm`, {
+      method: 'POST',
+      body: JSON.stringify({
+        cdk: state.activeCdk,
+        action,
+        ...(action === 'continue' && confirmRegion ? { confirmRegion } : {})
+      })
+    });
+    toast(action === 'continue' ? `已确认按锁定地区 ${confirmRegion} 继续付款` : '已提交取消锁区订单', 'ok');
+    const refreshed = await api(orderLookupUrl(orderNo));
+    if (refreshed?.order) showLiveOrder(refreshed.order);
+  } catch (err) {
+    toast(err.message, 'bad');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -574,7 +853,7 @@ async function maybeAutoSyncCardRetry(order) {
     const pushed = await callExt('GP_EXT_SYNC_SLOT', {
       sessionId: rs.sessionId,
       sessionToken: rs.sessionToken,
-      endpoint: '',
+      endpoint: `${location.origin}/api/session/${encodeURIComponent(rs.sessionId)}`,
       email: rs.email
     }, 25000);
     if (pushed?.ok) {
@@ -601,10 +880,19 @@ function orderLookupUrl(orderNo) {
 function showLiveOrder(order) {
   stopSlotPolling();
   if (order?.cdkCode && !order.redacted) state.activeCdk = order.cdkCode;
+  if (state.threeDsOrderNo && state.threeDsOrderNo !== order?.orderNo) {
+    state.threeDsScreenshotVersion = -1;
+    state.threeDsImageDataUrl = '';
+  }
   state.activeOrder = order;
   setStep(3);
-  $('live-order-box').innerHTML = renderOrderCard(order);
+  renderLiveOrderPreserveOtp(order);
   maybeAutoSyncCardRetry(order);
+  if (order.status === 'RUNNING' && order.stage === 'AWAITING_3DS' && !order.redacted) {
+    startThreeDsPolling(order.orderNo);
+  } else {
+    stopThreeDsPolling();
+  }
   if (['PENDING', 'SUBMITTING', 'RUNNING'].includes(order.status)) {
     startOrderPolling(order.orderNo);
   } else {
@@ -613,12 +901,24 @@ function showLiveOrder(order) {
 }
 
 function startOrderPolling(orderNo) {
-  stopOrderPolling();
+  if (state.orderPollTimer) {
+    clearInterval(state.orderPollTimer);
+    state.orderPollTimer = null;
+  }
   state.orderPollTimer = setInterval(async () => {
     try {
       const res = await api(orderLookupUrl(orderNo));
+      const prev = state.activeOrder;
       state.activeOrder = res.order;
-      $('live-order-box').innerHTML = renderOrderCard(res.order);
+      const stayingIn3ds = prev?.stage === 'AWAITING_3DS' && res.order.stage === 'AWAITING_3DS' && res.order.status === 'RUNNING';
+      if (!stayingIn3ds) {
+        renderLiveOrderPreserveOtp(res.order);
+      }
+      if (res.order.status === 'RUNNING' && res.order.stage === 'AWAITING_3DS' && !res.order.redacted) {
+        startThreeDsPolling(res.order.orderNo);
+      } else {
+        stopThreeDsPolling();
+      }
       maybeAutoSyncCardRetry(res.order);
       if (['SUCCESS', 'FAILED', 'CANCELLED'].includes(res.order.status)) {
         stopOrderPolling();
@@ -708,6 +1008,8 @@ $('btn-check-ext-slot')?.addEventListener('click', async () => {
 });
 $('btn-push-manual-cookies').addEventListener('click', handleManualCookies);
 $('btn-submit-redeem').addEventListener('click', handleSubmitRedeem);
+$('order-mode-select')?.addEventListener('change', updateOrderModeControls);
+$('use-existing-card')?.addEventListener('change', updateOrderModeControls);
 $('btn-refresh-order').addEventListener('click', async () => {
   if (!state.activeOrder) return;
   try {
@@ -736,6 +1038,46 @@ $('lookup-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') ha
 document.addEventListener('click', (e) => {
   const syncBtn = e.target.closest('[data-sync-email]');
   if (syncBtn) handleExtSync(syncBtn.dataset.syncEmail, syncBtn);
+  const tdsBtn = e.target.closest('[data-tds-action]');
+  if (tdsBtn) {
+    const panel = tdsBtn.closest('[data-order-no]');
+    const orderNo = panel?.dataset.orderNo || state.activeOrder?.orderNo;
+    const action = tdsBtn.dataset.tdsAction;
+    if (orderNo && action) {
+      if (action === 'submit_code') {
+        const code = String($('tds-otp-input')?.value || '').trim();
+        if (!code) return toast('请输入 3DS 验证码', 'bad');
+        handleThreeDsAction(orderNo, { action: 'submit_code', code }, tdsBtn);
+      } else if (action === 'click_button') {
+        handleThreeDsAction(orderNo, { action: 'click_button', label: tdsBtn.dataset.tdsLabel || '' }, tdsBtn);
+      } else {
+        handleThreeDsAction(orderNo, { action }, tdsBtn);
+      }
+    }
+    return;
+  }
+  const tdsImg = e.target.closest('[data-tds-click-screen]');
+  if (tdsImg) {
+    const rect = tdsImg.getBoundingClientRect();
+    const orderNo = tdsImg.closest('[data-order-no]')?.dataset.orderNo || state.activeOrder?.orderNo;
+    if (orderNo && rect.width > 0 && rect.height > 0) {
+      const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+      handleThreeDsAction(orderNo, { action: 'click_point', x: Number(x.toFixed(4)), y: Number(y.toFixed(4)) });
+    }
+    return;
+  }
+  const rcBtn = e.target.closest('[data-rc-action]');
+  if (rcBtn) {
+    const panel = rcBtn.closest('[data-order-no]');
+    const orderNo = panel?.dataset.orderNo || state.activeOrder?.orderNo;
+    const action = rcBtn.dataset.rcAction;
+    const region = rcBtn.dataset.rcRegion || '';
+    if (orderNo && action) {
+      handleRegionConfirmAction(orderNo, action, region, rcBtn);
+    }
+    return;
+  }
   const retryBtn = e.target.closest('[data-retry-cdk]');
   if (retryBtn) {
     const code = String(retryBtn.dataset.retryCdk || '').trim();

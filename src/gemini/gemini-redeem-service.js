@@ -1,12 +1,37 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { GEMINI_PLANS, isGeminiPlanType, geminiPlanByType } = require('./gemini-plans');
+const { GEMINI_PLANS, isGeminiPlanType, geminiPlanByType, validatePlanOrderMode } = require('./gemini-plans');
 const { DEFAULT_COUNTRIES } = require('./gemini-address');
+const { GEMINI_EXTENSION_VERSION, DEFAULT_EXTENSION_DOWNLOAD_URL } = require('./gemini-config');
 const { parseManualCookies } = require('./gemini-cookies');
 const { isSupportedPlanType } = require('../config/plan-registry');
 
 const COUNTRY_NAME_BY_CODE = Object.freeze(Object.fromEntries(DEFAULT_COUNTRIES.map(c => [c.code, `${c.flag} ${c.name}`])));
+const THREE_DS_ACTIONS = Object.freeze(['click_continue', 'submit_code', 'click_button', 'click_point', 'continue', 'refresh', 'cancel']);
+const REGION_CONFIRM_ACTIONS = Object.freeze(['continue', 'cancel']);
+
+function isValidTotpSecret(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return true;
+    if (/^otpauth:\/\//i.test(text)) {
+        try {
+            const parsed = new URL(text);
+            const secret = String(parsed.searchParams.get('secret') || '').replace(/[\s-]+/g, '').toUpperCase();
+            return /^[A-Z2-7]{8,128}=*$/.test(secret);
+        } catch (_) {
+            return false;
+        }
+    }
+    const cleaned = text.replace(/[\s-]+/g, '').toUpperCase();
+    return /^[A-Z2-7]{8,128}=*$/.test(cleaned);
+}
+
+function normalizeCardLast4(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    return /^\d{4}$/.test(text) ? text : null;
+}
 
 const NON_CARD_EXCLUSION_PATTERNS = [
     /SESSION_EXPIRED/i,
@@ -16,14 +41,33 @@ const NON_CARD_EXCLUSION_PATTERNS = [
     /ALREADY_SUBSCRIBED/i,
     /CLOSE_PAYMENTS_PROFILE/i,
     /REGION_LOCKED/i,
+    /REGION_CONFIRM_TIMEOUT/i,
     /VERIFY_IDENTITY/i,
     /CARD_NUMBER_FIELD_NOT_FOUND/i,
     /INSUFFICIENT_CREDITS/i,
+    /UPGRADE_ANNUAL_NOT_SUPPORTED/i,
+    /UPGRADE_PLAN_MISMATCH/i,
+    /ALREADY_ANNUAL/i,
+    /SUBSCRIBE_COUNTRY_MISMATCH/i,
+    /PLAY_AUTH_401/i,
+    /WALLET_ACCOUNT_FORBIDDEN/i,
+    /SUBSCRIBE_REAUTH_/i,
+    /SUBSCRIBE_2FA_REQUIRED/i,
+    /EMAIL_FAIL_LIMIT_REACHED/i,
+    /CHARGE_PENDING_CHECK/i,
     /会话已过期/,
     /登录态/,
     /已有.*(?:订阅|会员)/,
-    /(?:支付|付款)资料.*(?:限制|关闭|锁定)/,
+    /(?:支付|付款)资料.*(?:限制|关闭|锁定|受限)/,
     /账号付款资料锁/,
+    /账号锁区/,
+    /锁区确认超时/,
+    /已取消锁区订单/,
+    /Ultra\s*不支持年付/i,
+    /同套餐年付不匹配/,
+    /已是年付方案/,
+    /Play\s*地区不匹配/i,
+    /扣款待确认/,
     /Verify it's you/i,
     /次数不足/,
     /积分不足/
@@ -94,34 +138,58 @@ function sanitizeCustomerReason(raw) {
 function classifyUpstreamOrder(upstreamOrder) {
     if (!upstreamOrder) return { state: 'RUNNING', stage: 'POLLING', label: '等待上游同步状态' };
     const st = String(upstreamOrder.status || '').toUpperCase();
+    const lockedRegion = upstreamOrder.lockedRegion
+        || upstreamOrder.regionConfirm?.lockedRegion
+        || upstreamOrder.outcome?.lockedRegion
+        || null;
+
     if (st === 'SUBSCRIPTION_ACTIVE') {
-        return { state: 'SUCCESS', stage: 'SUBSCRIBED', label: '订阅开通成功' };
+        return { state: 'SUCCESS', stage: 'SUBSCRIBED', label: '订阅开通成功', lockedRegion };
+    }
+    if (st === 'AWAITING_3DS') {
+        const msg = sanitizeCustomerReason(upstreamOrder.threeDs?.message) || '发卡行触发 3DS 安全验证，请在页面完成验证';
+        return {
+            state: 'RUNNING',
+            stage: 'AWAITING_3DS',
+            label: msg,
+            lockedRegion
+        };
+    }
+    if (st === 'AWAITING_REGION_CONFIRM') {
+        const msg = sanitizeCustomerReason(upstreamOrder.regionConfirm?.message)
+            || (lockedRegion ? `检测到账号支付资料锁定在 ${lockedRegion}，等待确认按锁定地区继续或取消` : '检测到账号锁区，等待确认继续或取消');
+        return {
+            state: 'RUNNING',
+            stage: 'AWAITING_REGION_CONFIRM',
+            label: msg,
+            lockedRegion
+        };
     }
     if (st === 'CANCELLED') {
-        return { state: 'CANCELLED', stage: 'CANCELLED', label: '订单已取消', errorCode: 'CANCELLED', errorMessage: '订单已被取消' };
+        const reason = sanitizeCustomerReason(upstreamOrder.outcome?.reason) || '订单已被取消';
+        const code = String(upstreamOrder.outcome?.code || '').trim() || (/锁区/.test(upstreamOrder.outcome?.tag || '') ? 'REGION_LOCKED_CANCELLED' : 'CANCELLED');
+        return { state: 'CANCELLED', stage: 'CANCELLED', label: upstreamOrder.outcome?.tag || '订单已取消', errorCode: code, errorMessage: reason, lockedRegion };
     }
     if (st === 'EXPIRED') {
-        return { state: 'FAILED', stage: 'EXPIRED', label: '会话已过期', errorCode: 'EXPIRED', errorMessage: '授权会话已过期，请重新授权' };
+        return { state: 'FAILED', stage: 'EXPIRED', label: '会话已过期', errorCode: 'EXPIRED', errorMessage: '授权会话已过期，请重新授权', lockedRegion };
     }
+
     const subStatus = upstreamOrder.worker?.subscription?.status;
     const subErr = upstreamOrder.worker?.result?.subscribeError
         || (subStatus && !['ACTIVE', 'PENDING_ADAPTER', 'PENDING_SUBSCRIBE'].includes(subStatus) ? subStatus : null);
-    if (st === 'FAILED' || (st === 'SUBSCRIPTION_PENDING' && subErr)) {
-        const outcomeTag = upstreamOrder.outcome?.tag || '';
-        const lockedRegion = upstreamOrder.outcome?.lockedRegion || null;
-        if (outcomeTag === 'REGION_LOCKED') {
-            const msg = lockedRegion
-                ? `账号付款资料锁定在 ${lockedRegion}，不在允许的地区白名单内，请关闭付款资料或更换谷歌账号后重试`
-                : '账号付款资料锁区不在允许的地区白名单内，请关闭付款资料或更换谷歌账号后重试';
-            return {
-                state: 'FAILED',
-                stage: 'REGION_LOCKED',
-                label: lockedRegion ? `账号锁区（${lockedRegion}）` : '账号锁区不在白名单内',
-                errorCode: 'REGION_LOCKED',
-                errorMessage: msg,
-                lockedRegion
-            };
-        }
+    const outcomeTag = String(upstreamOrder.outcome?.tag || '').trim();
+    const outcomeCode = String(upstreamOrder.outcome?.code || '').trim();
+    const outcomeKind = String(upstreamOrder.outcome?.kind || '').trim().toLowerCase();
+    const chargeSubmitted = Boolean(upstreamOrder.outcome?.chargeSubmitted);
+    const pendingTerminal = st === 'SUBSCRIPTION_PENDING' && (
+        Boolean(subErr)
+        || chargeSubmitted
+        || outcomeKind === 'bad'
+        || Boolean(outcomeCode)
+        || /扣款待确认|不支持年付|不匹配|已是年付|失败|受限|失效/.test(outcomeTag)
+    );
+
+    if (st === 'FAILED' || pendingTerminal) {
         const rawDetail = upstreamOrder.outcome?.reason
             || upstreamOrder.outcome?.detail
             || upstreamOrder.outcome?.summary
@@ -131,9 +199,111 @@ function classifyUpstreamOrder(upstreamOrder) {
             || outcomeTag
             || subErr
             || '开通失败';
-        const outcomeCode = String(upstreamOrder.outcome?.code || '').trim();
         const workerStage = String(upstreamOrder.worker?.stage || '').trim().toUpperCase();
         const combined = `${outcomeCode} | ${outcomeTag} | ${rawDetail}`;
+
+        if (chargeSubmitted || /扣款待确认/.test(outcomeTag)) {
+            return {
+                state: 'FAILED',
+                stage: 'CHARGE_PENDING_CHECK',
+                label: '扣款待确认（请核对订阅）',
+                errorCode: outcomeCode || 'CHARGE_PENDING_CHECK',
+                errorMessage: sanitizeCustomerReason(rawDetail) || '已提交扣款但未收到最终开通确认，请先前往 one.google.com 核对订阅状态（Google Pay「待处理」仅为预授权）。',
+                lockedRegion,
+                chargeSubmitted: true
+            };
+        }
+
+        if (outcomeTag === 'REGION_LOCKED' || outcomeTag === '账号锁区' || outcomeTag === '锁区确认超时' || outcomeTag === '已取消锁区订单'
+            || outcomeCode === 'REGION_LOCKED' || outcomeCode === 'REGION_CONFIRM_TIMEOUT') {
+            const isTimeout = outcomeCode === 'REGION_CONFIRM_TIMEOUT' || outcomeTag === '锁区确认超时';
+            const msg = isTimeout
+                ? (lockedRegion ? `账号支付资料锁定在 ${lockedRegion}，等待确认超时已自动中止，请重新提交或关闭旧付款资料后重试` : '锁区等待确认超时已自动中止，请重新提交')
+                : (lockedRegion
+                    ? `账号付款资料锁定在 ${lockedRegion}，不在允许的地区白名单内，请关闭付款资料或更换谷歌账号后重试`
+                    : '账号付款资料锁区不在允许的地区白名单内，请关闭付款资料或更换谷歌账号后重试');
+            return {
+                state: 'FAILED',
+                stage: 'REGION_LOCKED',
+                label: isTimeout ? '锁区确认超时' : (lockedRegion ? `账号锁区（${lockedRegion}）` : '账号锁区不在白名单内'),
+                errorCode: isTimeout ? 'REGION_CONFIRM_TIMEOUT' : 'REGION_LOCKED',
+                errorMessage: msg,
+                lockedRegion
+            };
+        }
+
+        if (outcomeCode === 'UPGRADE_ANNUAL_NOT_SUPPORTED' || /Ultra\s*不支持年付/i.test(combined)) {
+            return {
+                state: 'FAILED',
+                stage: 'UPGRADE_INVALID',
+                label: 'Ultra 不支持年付',
+                errorCode: 'UPGRADE_ANNUAL_NOT_SUPPORTED',
+                errorMessage: sanitizeCustomerReason(rawDetail) || 'Ultra 套餐仅支持月付，不支持升级年付',
+                lockedRegion
+            };
+        }
+        if (outcomeCode === 'UPGRADE_PLAN_MISMATCH' || /同套餐年付不匹配/.test(combined)) {
+            return {
+                state: 'FAILED',
+                stage: 'UPGRADE_INVALID',
+                label: '同套餐年付不匹配',
+                errorCode: 'UPGRADE_PLAN_MISMATCH',
+                errorMessage: sanitizeCustomerReason(rawDetail) || '账号当前订阅档位与所选升级年付套餐不一致',
+                lockedRegion
+            };
+        }
+        if (outcomeCode === 'ALREADY_ANNUAL' || /已是年付方案/.test(combined)) {
+            return {
+                state: 'FAILED',
+                stage: 'UPGRADE_INVALID',
+                label: '已是年付方案',
+                errorCode: 'ALREADY_ANNUAL',
+                errorMessage: sanitizeCustomerReason(rawDetail) || '该 Google 账号当前已是年付订阅方案',
+                lockedRegion
+            };
+        }
+        if (outcomeCode === 'SUBSCRIBE_COUNTRY_MISMATCH' || /Play\s*地区不匹配/i.test(combined)) {
+            return {
+                state: 'FAILED',
+                stage: 'COUNTRY_MISMATCH',
+                label: 'Play 地区不匹配',
+                errorCode: 'SUBSCRIBE_COUNTRY_MISMATCH',
+                errorMessage: sanitizeCustomerReason(rawDetail) || 'Google Play 账号地区与当前出口代理地区不一致',
+                lockedRegion
+            };
+        }
+        if (outcomeCode === 'PLAY_AUTH_401' || /结算登录态失效/.test(combined)) {
+            return {
+                state: 'FAILED',
+                stage: 'PLAY_AUTH_401',
+                label: '结算登录态失效',
+                errorCode: 'PLAY_AUTH_401',
+                errorMessage: sanitizeCustomerReason(rawDetail) || 'Google 结算登录态已失效，请重新推送最新登录态后重试',
+                lockedRegion
+            };
+        }
+        if (outcomeCode === 'WALLET_ACCOUNT_FORBIDDEN' || /付款资料受限/.test(combined)) {
+            return {
+                state: 'FAILED',
+                stage: 'WALLET_FORBIDDEN',
+                label: '付款资料受限',
+                errorCode: 'WALLET_ACCOUNT_FORBIDDEN',
+                errorMessage: sanitizeCustomerReason(rawDetail) || 'Google 付款资料受限，请前往 pay.google.com 检查或更换账号',
+                lockedRegion
+            };
+        }
+        if (/^SUBSCRIBE_(?:REAUTH|2FA)_/i.test(outcomeCode) || /SUBSCRIBE_(?:REAUTH|2FA)_/i.test(outcomeTag)) {
+            const reauthCode = outcomeCode || outcomeTag;
+            return {
+                state: 'FAILED',
+                stage: 'REAUTH_REQUIRED',
+                label: '需要 Google 二次验密或 2FA',
+                errorCode: reauthCode,
+                errorMessage: sanitizeCustomerReason(rawDetail) || 'Google Play 结账触发二次验密或两步验证，可在兑换时填写可选密码/2FA 密钥或先在浏览器完成验证后重试',
+                lockedRegion
+            };
+        }
+
         const isGoogleIdentityVerify = outcomeCode === 'CARD_NUMBER_FIELD_NOT_FOUND'
             || (workerStage === 'CARD_FILL' && /Verify it'?s you|身份验证|3DS/i.test(combined));
         if (isGoogleIdentityVerify) {
@@ -148,19 +318,25 @@ function classifyUpstreamOrder(upstreamOrder) {
         }
         const isTrue3ds = /\b3DS\b|THREE_?DS/i.test(combined) && workerStage !== 'CARD_FILL';
         if (isTrue3ds) {
+            const isTimeout = /超时|TIMEOUT/i.test(combined);
+            const isCancelled = /取消|CANCEL/i.test(combined);
             return {
                 state: 'FAILED',
                 stage: 'CARD_3DS_REQUIRED',
-                label: '发卡行触发 3DS 验证',
+                label: isTimeout ? '3DS 验证超时' : isCancelled ? '已取消 3DS 验证' : '发卡行触发 3DS 验证',
                 errorCode: 'CARD_3DS_REQUIRED',
-                errorMessage: '当前支付卡触发了发卡行 3DS 弹窗，自动开通引擎暂不支持人工点击 3DS。请重试以切换其他免 3DS 支付卡，或联系客服协助处理。',
+                errorMessage: isTimeout
+                    ? '发卡行 3DS 安全验证超时未完成，请重新兑换并在页面弹出 3DS 验证窗时及时完成确认。'
+                    : isCancelled
+                        ? '已取消本次 3DS 安全验证，订单已中止。'
+                        : '发卡行触发了 3DS 安全验证但未完成，请重新兑换并在页面实时 3DS 验证面板中点击确认或输入验证码。',
                 lockedRegion
             };
         }
         return {
             state: 'FAILED',
             stage: 'FAILED',
-            label: upstreamOrder.display?.label || '开通失败',
+            label: upstreamOrder.display?.label || outcomeTag || '开通失败',
             errorCode: outcomeCode || outcomeTag || subErr || 'ORDER_FAILED',
             errorMessage: sanitizeCustomerReason(rawDetail) || '开通失败',
             lockedRegion
@@ -170,13 +346,15 @@ function classifyUpstreamOrder(upstreamOrder) {
         return {
             state: 'RUNNING',
             stage: 'SUBSCRIPTION_PENDING',
-            label: upstreamOrder.display?.label || '卡已绑定，等待订阅生效'
+            label: upstreamOrder.display?.label || '卡已绑定，等待订阅生效',
+            lockedRegion
         };
     }
     return {
         state: 'RUNNING',
         stage: upstreamOrder.display?.phase || upstreamOrder.worker?.stage || st || 'RUNNING',
-        label: upstreamOrder.display?.label || '正在处理账号与绑卡订阅...'
+        label: upstreamOrder.display?.label || '正在处理账号与绑卡订阅...',
+        lockedRegion
     };
 }
 
@@ -304,16 +482,25 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                 siteSubtitle: cfg.site_settings.siteSubtitle,
                 announcement: cfg.site_settings.announcement,
                 supportContact: cfg.site_settings.supportContact,
-                extensionDownloadUrl: cfg.site_settings.extensionDownloadUrl,
+                extensionDownloadUrl: cfg.site_settings.extensionDownloadUrl || DEFAULT_EXTENSION_DOWNLOAD_URL,
                 maintenanceMode: Boolean(cfg.site_settings.maintenanceMode || !cfg.enabled),
                 maintenanceMessage: cfg.site_settings.maintenanceMessage,
                 upstreamMode: 'platform_v1',
                 autoRefundCdkOnFail: Boolean(cfg.auto_refund_cdk_on_fail)
             },
+            extension: {
+                version: GEMINI_EXTENSION_VERSION,
+                downloadUrl: cfg.site_settings.extensionDownloadUrl || DEFAULT_EXTENSION_DOWNLOAD_URL
+            },
             plans: GEMINI_PLANS.map(p => ({
                 id: p.id,
+                type: p.type,
                 name: p.name,
                 upstreamPlanId: p.upstreamPlanId,
+                tier: p.tier,
+                billingPeriod: p.billingPeriod,
+                productId: p.productId,
+                supportedOrderModes: [...p.supportedOrderModes],
                 badge: p.badge,
                 storage: p.storage,
                 displayPrice: p.displayPrice,
@@ -325,27 +512,106 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         };
     }
 
-    function publicOrderView(order, { autoRefund = true } = {}) {
+    function publicStageLabel(order) {
+        if (!order) return '';
+        if (order.stage === 'CARD_RETRY_NEED_SESSION') return '等待重新推送账号';
+        if (order.stage === 'AWAITING_3DS') return '发卡行触发 3DS 安全验证，请在页面完成验证';
+        if (order.stage === 'AWAITING_REGION_CONFIRM') {
+            const lr = order.lockedRegion || order.regionConfirm?.lockedRegion || order.upstreamSnapshot?.lockedRegion || '';
+            return lr ? `账号支付资料锁定在 ${lr}，等待确认` : '账号锁区，等待确认';
+        }
+        switch (order.status) {
+            case 'PENDING': return '排队等待中';
+            case 'SUBMITTING': return '正在提交订阅';
+            case 'RUNNING': return '正在为您开通订阅';
+            case 'SUCCESS': return '订阅已开通成功';
+            case 'FAILED': return '订阅未成功';
+            case 'CANCELLED': return '订单已取消';
+            default: return '正在处理中';
+        }
+    }
+
+    function sanitizeThreeDsView(order, rawThreeDs, { isAdmin = false } = {}) {
+        const td = rawThreeDs && typeof rawThreeDs === 'object' ? rawThreeDs : null;
+        if (!td) return null;
+        const prefix = isAdmin
+            ? `/api/admin/gemini/orders/${encodeURIComponent(order.orderNo)}/3ds`
+            : `/api/public/orders/${encodeURIComponent(order.orderNo)}/3ds`;
+        return {
+            status: td.status || 'WAITING',
+            phase: td.phase || 'VERIFY_PROMPT',
+            prompt: td.prompt || '',
+            hasCodeInput: Boolean(td.hasCodeInput),
+            buttons: Array.isArray(td.buttons) ? td.buttons.map(b => String(b || '').slice(0, 80)).filter(Boolean) : [],
+            viewport: td.viewport && typeof td.viewport === 'object'
+                ? { width: Number(td.viewport.width) || 1280, height: Number(td.viewport.height) || 800 }
+                : { width: 1280, height: 800 },
+            message: sanitizeCustomerReason(td.message) || '发卡行触发 3DS 安全验证，请点击验证或按画面提示完成验证。',
+            lastActionId: td.lastActionId || null,
+            lastActionStatus: td.lastActionStatus || null,
+            screenshotVersion: Number(td.screenshotVersion || 0),
+            hasScreenshot: Boolean(td.hasScreenshot),
+            expiresAt: td.expiresAt || null,
+            updatedAt: td.updatedAt || null,
+            screenshotUrl: `${prefix}/screenshot`,
+            actionUrl: `${prefix}/action`
+        };
+    }
+
+    function sanitizeRegionConfirmView(order, rawConfirm, { includeInternal = false, allowUserRegionConfirm = false } = {}) {
+        const rc = rawConfirm && typeof rawConfirm === 'object' ? rawConfirm : null;
+        if (!rc) return null;
+        const lockedRegion = rc.lockedRegion || order.lockedRegion || order.upstreamSnapshot?.lockedRegion || null;
+        const prefix = includeInternal
+            ? `/api/admin/gemini/orders/${encodeURIComponent(order.orderNo)}/region-confirm`
+            : `/api/public/orders/${encodeURIComponent(order.orderNo)}/region-confirm`;
+        return {
+            status: rc.status || 'WAITING',
+            lockedRegion,
+            orderRegion: includeInternal ? (rc.orderRegion || order.countryCode || '') : '',
+            effectiveRegion: rc.effectiveRegion || lockedRegion || '',
+            onlyLockedRegionAllowed: rc.onlyLockedRegionAllowed !== false,
+            stage: rc.stage || 'CARD_FILL',
+            planId: rc.planId || order.upstreamPlanId,
+            planLabel: rc.planLabel || '',
+            message: sanitizeCustomerReason(rc.message)
+                || (lockedRegion ? `检测到该 Google 账号支付资料已锁定在 ${lockedRegion}，仅允许按锁定地区继续提交或取消订单。` : '检测到账号支付资料锁区，等待确认继续或取消。'),
+            allowedActions: includeInternal || allowUserRegionConfirm ? ['continue', 'cancel'] : ['cancel'],
+            allowUserConfirm: Boolean(allowUserRegionConfirm),
+            expiresAt: rc.expiresAt || null,
+            updatedAt: rc.updatedAt || null,
+            actionUrl: prefix
+        };
+    }
+
+    function publicOrderView(order, { autoRefund = true, includeInternal = false, allowUserRegionConfirm = false } = {}) {
         if (!order) return null;
         const plan = geminiPlanByType(order.planType) || geminiPlanByType(order.upstreamPlanId);
-        const logs = Array.isArray(order.logs) ? order.logs.slice(-40) : [];
+        const logs = includeInternal && Array.isArray(order.logs) ? order.logs.slice(-40) : [];
+        const isInteractive3ds = order.status === 'RUNNING' && order.stage === 'AWAITING_3DS';
+        const isInteractiveRegion = order.status === 'RUNNING' && order.stage === 'AWAITING_REGION_CONFIRM';
+        const publicStage = (order.stage === 'CARD_RETRY_NEED_SESSION' || order.stage === 'AWAITING_3DS' || order.stage === 'AWAITING_REGION_CONFIRM')
+            ? order.stage
+            : order.status;
         return {
             orderNo: order.orderNo,
             cdkCode: order.cdkCode,
             planType: order.planType,
             planName: plan?.name || order.planType,
             upstreamPlanId: order.upstreamPlanId,
-            countryCode: order.countryCode,
-            countryName: COUNTRY_NAME_BY_CODE[order.countryCode] || order.countryCode,
+            orderMode: order.orderMode || 'new',
+            useExistingCard: Boolean(order.useExistingCard),
+            countryCode: includeInternal ? order.countryCode : '',
+            countryName: includeInternal ? (COUNTRY_NAME_BY_CODE[order.countryCode] || order.countryCode) : '',
             email: order.email || '',
             status: order.status,
-            stage: order.stage,
-            stageLabel: order.stageLabel,
-            cardLast4: order.cardLast4 || '',
-            retryCount: order.retryCount,
-            retryMax: order.retryMax,
+            stage: includeInternal ? order.stage : publicStage,
+            stageLabel: includeInternal ? order.stageLabel : publicStageLabel(order),
+            cardLast4: includeInternal ? (order.cardLast4 || '') : '',
+            retryCount: includeInternal ? order.retryCount : 0,
+            retryMax: includeInternal ? order.retryMax : 0,
             retryWaiting: Boolean(order.retryWaiting),
-            retryReason: order.retryReason || null,
+            retryReason: includeInternal ? (order.retryReason || null) : null,
             retrySlot: order.retryWaiting && order.retrySlotId ? {
                 id: order.retrySlotId,
                 sessionId: order.retrySlotId,
@@ -353,11 +619,17 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                 pushUrl: order.retryPushUrl,
                 email: order.email || ''
             } : null,
+            threeDs: isInteractive3ds
+                ? sanitizeThreeDsView(order, order.threeDs || order.upstreamSnapshot?.threeDs || {}, { isAdmin: includeInternal })
+                : null,
+            regionConfirm: isInteractiveRegion
+                ? sanitizeRegionConfirmView(order, order.regionConfirm || order.upstreamSnapshot?.regionConfirm || {}, { includeInternal, allowUserRegionConfirm })
+                : null,
             errorCode: order.errorCode,
             errorMessage: order.errorMessage,
-            lockedRegion: order.lockedRegion || order.upstreamSnapshot?.outcome?.lockedRegion || null,
+            lockedRegion: order.lockedRegion || order.upstreamSnapshot?.lockedRegion || order.upstreamSnapshot?.regionConfirm?.lockedRegion || order.upstreamSnapshot?.outcome?.lockedRegion || null,
             cdkRefunded: Boolean(order.status === 'FAILED' && order.cdkRefunded),
-            events: logs.map(l => ({ at: l.at, stage: l.level || 'info', detail: l.message || '' })),
+            events: includeInternal ? logs.map(l => ({ at: l.at, stage: l.level || 'info', detail: l.message || '' })) : [],
             logs,
             durationMs: computeDurationMs(order),
             createdAt: order.createdAt,
@@ -379,6 +651,8 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             cdkCode: maskMiddle(view.cdkCode, 4, 4),
             email: maskEmail(view.email),
             retrySlot: null,
+            threeDs: null,
+            regionConfirm: null,
             events: [],
             logs: [],
             redacted: true
@@ -432,7 +706,10 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         }));
         const latestOrder = await store.getLatestGeminiOrderByCdk(row.cdk_code);
         if (latestOrder && ['PENDING', 'RUNNING', 'SUCCESS'].includes(latestOrder.status)) {
-            const view = publicOrderView(latestOrder, { autoRefund: Boolean(cfg.auto_refund_cdk_on_fail) });
+            const view = publicOrderView(latestOrder, {
+                autoRefund: Boolean(cfg.auto_refund_cdk_on_fail),
+                allowUserRegionConfirm: Boolean(cfg.allow_user_region_confirm)
+            });
             return {
                 ok: true,
                 alreadyRedeemed: true,
@@ -444,6 +721,9 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                     type: plan.type,
                     name: plan.name,
                     upstreamPlanId: plan.upstreamPlanId,
+                    tier: plan.tier,
+                    billingPeriod: plan.billingPeriod,
+                    supportedOrderModes: [...plan.supportedOrderModes],
                     badge: plan.badge,
                     storage: plan.storage,
                     displayPrice: plan.displayPrice,
@@ -472,6 +752,9 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                 type: plan.type,
                 name: plan.name,
                 upstreamPlanId: plan.upstreamPlanId,
+                tier: plan.tier,
+                billingPeriod: plan.billingPeriod,
+                supportedOrderModes: [...plan.supportedOrderModes],
                 badge: plan.badge,
                 storage: plan.storage,
                 displayPrice: plan.displayPrice,
@@ -509,7 +792,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         const parsedExp = typeof created.expiresAt === 'number'
             ? created.expiresAt
             : (created.expiresAt ? Date.parse(created.expiresAt) : NaN);
-        const expiresAtMs = Number.isFinite(parsedExp) ? parsedExp : Date.now() + 15 * 60 * 1000;
+        const expiresAtMs = Number.isFinite(parsedExp) ? parsedExp : Date.now() + 30 * 60 * 1000;
         const slot = {
             slotId,
             sessionId: created.sessionId,
@@ -622,10 +905,114 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         };
     }
 
+    function tokensMatch(expectedToken, providedToken) {
+        const expected = Buffer.from(String(expectedToken || '').trim());
+        const provided = Buffer.from(String(providedToken || '').trim());
+        return expected.length > 0 && expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+    }
+
+    async function resolveAuthorizedSlot(sessionId, sessionToken) {
+        cleanupEphemeral();
+        const id = String(sessionId || '').trim();
+        const token = String(sessionToken || '').trim();
+        if (!/^[a-f0-9]{32}$/.test(id)) {
+            return { ok: false, status: 400, error: 'SESSION_NOT_FOUND', message: '无效的会话位 ID' };
+        }
+        const localSlot = slots.get(id);
+        if (localSlot) {
+            if (!tokensMatch(localSlot.sessionToken, token)) {
+                return { ok: false, status: 403, error: 'SESSION_TOKEN_INVALID', message: '会话位令牌无效，请刷新兑换页重试' };
+            }
+            return { ok: true, kind: 'slot', slot: localSlot, sessionId: localSlot.sessionId, sessionToken: localSlot.sessionToken };
+        }
+        if (typeof store.listActiveGeminiOrders === 'function') {
+            const activeOrders = await store.listActiveGeminiOrders(50);
+            const matchedOrder = activeOrders.find(order => order && order.retryWaiting && String(order.retrySlotId || '') === id);
+            if (matchedOrder) {
+                if (!tokensMatch(matchedOrder.retrySlotToken, token)) {
+                    return { ok: false, status: 403, error: 'SESSION_TOKEN_INVALID', message: '重试会话位令牌无效，请刷新兑换页重试' };
+                }
+                return { ok: true, kind: 'retry', order: matchedOrder, sessionId: matchedOrder.retrySlotId, sessionToken: matchedOrder.retrySlotToken };
+            }
+        }
+        return { ok: false, status: 410, error: 'SESSION_EXPIRED', message: '授权会话位不存在或已过期，请刷新兑换页重新验证 CDK' };
+    }
+
+    async function pushExtensionSession({ sessionId, sessionToken, email, cookies, userAgent, accountCount, authuser, gaia }) {
+        const auth = await resolveAuthorizedSlot(sessionId, sessionToken);
+        if (!auth.ok) return auth;
+        const targetEmail = String(email || '').trim().toLowerCase();
+        if (!targetEmail || !targetEmail.includes('@')) {
+            return { ok: false, status: 400, error: 'EMAIL_INVALID', message: '未能识别有效的 Google 账号邮箱，请先在浏览器登录 Google' };
+        }
+        if (!Array.isArray(cookies) || !cookies.length) {
+            return { ok: false, status: 400, error: 'NO_COOKIES', message: '未读取到 Google Cookie，请先登录 Google 后重试' };
+        }
+        const pushed = await upstream.pushSessionCookies({
+            sessionId: auth.sessionId,
+            sessionToken: auth.sessionToken,
+            email: targetEmail,
+            cookies,
+            userAgent: typeof userAgent === 'string' ? userAgent : '',
+            accountCount: Number.isInteger(accountCount) && accountCount > 0 ? accountCount : undefined,
+            authuser: Number.isInteger(authuser) && authuser >= 0 ? authuser : undefined,
+            gaia: typeof gaia === 'string' ? gaia : undefined
+        });
+        if (!pushed.ok) {
+            const status = pushed.status && pushed.status >= 400 && pushed.status < 600 ? pushed.status : 502;
+            return { ok: false, status, error: pushed.error || 'PUSH_COOKIES_FAILED', message: pushed.detail || '推送登录态失败，请稍后重试' };
+        }
+        const confirmedEmail = pushed.session?.email || targetEmail;
+        if (auth.kind === 'slot' && auth.slot) {
+            auth.slot.authMode = 'extension';
+            auth.slot.email = confirmedEmail;
+            auth.slot.hasSession = true;
+        }
+        return {
+            ok: true,
+            email: confirmedEmail,
+            cookieCount: cookies.length,
+            session: {
+                id: auth.sessionId,
+                hasSession: true,
+                email: confirmedEmail,
+                cookieCount: cookies.length
+            }
+        };
+    }
+
+    async function probeExtensionSession({ sessionId, sessionToken }) {
+        const auth = await resolveAuthorizedSlot(sessionId, sessionToken);
+        if (!auth.ok) return auth;
+        const statusRes = await upstream.getSessionStatus({
+            sessionId: auth.sessionId,
+            sessionToken: auth.sessionToken
+        });
+        if (!statusRes.ok) {
+            const status = statusRes.status && statusRes.status >= 400 && statusRes.status < 600 ? statusRes.status : 502;
+            return { ok: false, status, error: statusRes.error || 'SLOT_CHECK_FAILED', message: statusRes.detail || '检查会话位状态失败' };
+        }
+        const session = statusRes.data?.session || statusRes.session || {};
+        const hasSession = Boolean(session.hasSession || session.email);
+        const email = session.email || (auth.slot?.email || auth.order?.email || '');
+        if (auth.kind === 'slot' && auth.slot && hasSession) {
+            auth.slot.hasSession = true;
+            auth.slot.email = email;
+        }
+        return {
+            ok: true,
+            session: {
+                id: auth.sessionId,
+                hasSession,
+                email
+            }
+        };
+    }
+
     function startPolling(orderNo) {
         if (activePollers.has(orderNo)) return;
         let ticks = 0;
-        const maxTicks = 120; // ~6 minutes max active polling
+        const maxTicks = 450; // ~22.5 minutes max active polling (covers 1200s region confirm + 180s 3DS)
         const timer = setInterval(async () => {
             ticks++;
             try {
@@ -653,7 +1040,23 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         }
     }
 
-    async function submitRedemption({ cdkCode, slotId, countryCode }) {
+    function resolveRegionLockOptions(cfg) {
+        const allowedRegions = Array.isArray(cfg.allowed_regions) && cfg.allowed_regions.length ? cfg.allowed_regions : undefined;
+        const regionLockPolicy = cfg.region_lock_policy || undefined;
+        const regionConfirmTimeoutSec = Number.isInteger(cfg.region_confirm_timeout_sec) ? cfg.region_confirm_timeout_sec : undefined;
+        return { allowedRegions, regionLockPolicy, regionConfirmTimeoutSec };
+    }
+
+    async function submitRedemption({
+        cdkCode,
+        slotId,
+        countryCode,
+        orderMode = 'new',
+        useExistingCard = false,
+        cardLast4 = '',
+        googlePassword = '',
+        totpSecret = ''
+    }) {
         cleanupEphemeral();
         const cfg = await store.getGeminiConfig();
         if (!cfg.enabled || cfg.site_settings.maintenanceMode) {
@@ -669,6 +1072,26 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             return { ok: true, order: check.existingOrder, reused: true };
         }
 
+        const plan = geminiPlanByType(check.plan.type);
+        const modeCheck = validatePlanOrderMode(plan, orderMode);
+        if (!modeCheck.ok) {
+            return { ok: false, error: modeCheck.error, message: modeCheck.message };
+        }
+        const normalizedMode = modeCheck.mode;
+        const reuseCard = Boolean(useExistingCard);
+        const normalizedLast4 = reuseCard ? normalizeCardLast4(cardLast4) : '';
+        if (reuseCard && normalizedLast4 === null) {
+            return { ok: false, error: 'INVALID_ORDER_FIELDS', message: '已绑卡尾号必须为 4 位纯数字（或留空自动使用默认卡）' };
+        }
+        let secretPwd = typeof googlePassword === 'string' ? googlePassword : '';
+        let secretTotp = typeof totpSecret === 'string' ? totpSecret.trim() : '';
+        if (secretPwd.length > 256) {
+            return { ok: false, error: 'INVALID_ORDER_FIELDS', message: 'Google 账号密码长度超出限制' };
+        }
+        if (secretTotp && !isValidTotpSecret(secretTotp)) {
+            return { ok: false, error: 'INVALID_TOTP_SECRET', message: '2FA 密钥格式无效（需为 Base32 字符串或 otpauth:// URI）' };
+        }
+
         // Verify upstream session is ready before locking a card or topping up!
         if (!slot.hasSession) {
             const checked = await getSlotStatus(slot.slotId);
@@ -677,34 +1100,45 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             }
         }
 
-        const plan = geminiPlanByType(check.plan.type);
         const finalCountry = resolveAutoCountry(cfg, plan, countryCode || slot.countryCode);
         const orderNo = generateOrderNo();
+        const modeText = normalizedMode === 'upgrade_annual' ? '升级年付' : normalizedMode === 'upgrade_ultra' ? '升级 Ultra' : '新开通';
 
         const claim = await store.claimCdkForGeminiOrder({
             orderNo,
             cdkCode: check.cdk.code,
             planType: plan.type,
             upstreamPlanId: plan.upstreamPlanId,
+            orderMode: normalizedMode,
+            useExistingCard: reuseCard,
             countryCode: finalCountry,
             email: slot.email || '',
             authMode: slot.authMode,
             status: 'PENDING',
-            stage: 'ALLOCATING_CARD',
-            stageLabel: '正在匹配共享支付卡与核验余额...',
-            fundingMode: cfg.funding_mode,
+            stage: reuseCard ? 'SUBMITTING' : 'ALLOCATING_CARD',
+            stageLabel: reuseCard ? '正在复用账号已绑卡提交 Google AI 订阅...' : '正在匹配共享支付卡与核验余额...',
+            cardLast4: normalizedLast4 || '',
+            fundingMode: reuseCard ? 'none' : cfg.funding_mode,
             retryCount: 0,
-            retryMax: cfg.auto_retry_on_card_fail ? 1 : 0,
+            retryMax: (!reuseCard && cfg.auto_retry_on_card_fail) ? 1 : 0,
             triedCardIds: [],
-            logs: [{ at: new Date().toISOString(), level: 'info', message: `开始兑换 ${plan.name}（地区 ${finalCountry}），正在从共享卡池分配支付卡` }]
+            logs: [{
+                at: new Date().toISOString(),
+                level: 'info',
+                message: reuseCard
+                    ? `开始兑换 ${plan.name}（${modeText} · 复用已绑卡${normalizedLast4 ? ` ****${normalizedLast4}` : ''}）`
+                    : `开始兑换 ${plan.name}（${modeText} · 地区 ${finalCountry}），正在从共享卡池分配支付卡`
+            }]
         });
         if (!claim.ok) {
+            secretPwd = '';
+            secretTotp = '';
             return { ok: false, error: claim.error, message: claim.message, existingOrder: claim.existingOrder ? publicOrderView(claim.existingOrder) : null };
         }
 
         inFlight.add(orderNo);
         try {
-            if (slot.authMode === 'manual' && slot.manualCookies) {
+            if (!reuseCard && slot.authMode === 'manual' && slot.manualCookies) {
                 retryCookies.set(orderNo, {
                     email: slot.email,
                     cookies: slot.manualCookies,
@@ -714,75 +1148,88 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             }
             slots.delete(slot.slotId);
 
-            let prepared;
-            try {
-                prepared = await cardBridge.allocateAndPrepareCard({
-                    orderNo,
-                    attemptNo: 1,
-                    planType: plan.type,
-                    countryCode: finalCountry,
-                    excludeCardIds: [],
-                    geminiCfg: cfg
-                });
-            } catch (error) {
-                if (error?.unresolved) {
+            let prepared = null;
+            if (!reuseCard) {
+                try {
+                    prepared = await cardBridge.allocateAndPrepareCard({
+                        orderNo,
+                        attemptNo: 1,
+                        planType: plan.type,
+                        countryCode: finalCountry,
+                        excludeCardIds: [],
+                        geminiCfg: cfg
+                    });
+                } catch (error) {
+                    secretPwd = '';
+                    secretTotp = '';
+                    if (error?.unresolved) {
+                        retryCookies.delete(orderNo);
+                        const held = await fundingUnresolvedReview(orderNo, error);
+                        return { ok: false, error: error.code || 'GEMINI_FUNDING_UNKNOWN', message: '补款结果待核对，CDK 已保留，请稍后查询订单或联系客服', order: publicOrderView(held) };
+                    }
+                    const failedOrder = await store.settleGeminiOrderFailure({
+                        orderNo,
+                        status: 'FAILED',
+                        stage: 'CARD_PREP_FAILED',
+                        stageLabel: '支付卡准备失败',
+                        errorCode: error.code || 'CARD_PREP_FAILED',
+                        errorMessage: error.message || '支付卡分配或补款失败',
+                        disableCard: false,
+                        releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
+                        logMessage: `选卡/补款失败：${error.message}`
+                    });
                     retryCookies.delete(orderNo);
-                    const held = await fundingUnresolvedReview(orderNo, error);
-                    return { ok: false, error: error.code || 'GEMINI_FUNDING_UNKNOWN', message: '补款结果待核对，CDK 已保留，请稍后查询订单或联系客服', order: publicOrderView(held) };
+                    return { ok: false, error: error.code || 'CARD_PREP_FAILED', message: error.message, order: publicOrderView(failedOrder) };
                 }
-                const failedOrder = await store.settleGeminiOrderFailure({
-                    orderNo,
-                    status: 'FAILED',
-                    stage: 'CARD_PREP_FAILED',
-                    stageLabel: '支付卡准备失败',
-                    errorCode: error.code || 'CARD_PREP_FAILED',
-                    errorMessage: error.message || '支付卡分配或补款失败',
-                    disableCard: false,
-                    releaseCdk: Boolean(cfg.auto_refund_cdk_on_fail),
-                    logMessage: `选卡/补款失败：${error.message}`
-                });
-                retryCookies.delete(orderNo);
-                return { ok: false, error: error.code || 'CARD_PREP_FAILED', message: error.message, order: publicOrderView(failedOrder) };
-            }
 
-            const submittingOrder = await store.updateActiveGeminiOrder(orderNo, {
-                orbitcardScope: prepared.scope,
-                orbitcardCardId: prepared.cardId,
-                cardJobKey: prepared.jobKey,
-                cardLast4: prepared.last4,
-                fundingMode: prepared.fundingMode,
-                fundingKey: prepared.fundingKey,
-                fundingAmount: prepared.funded ? prepared.fundingAmount : null,
-                triedCardIds: [prepared.cardId],
-                stage: 'SUBMITTING',
-                stageLabel: '支付卡已就绪，正在提交 Google AI 订阅...'
-            });
-            if (!submittingOrder) {
-                prepared.cardPayload = null;
-                retryCookies.delete(orderNo);
-                await store.settleExternalCardUse?.(prepared.jobKey, { outcome: 'released', disableCard: false }).catch(() => {});
-                const closed = await store.getGeminiOrderByNo(orderNo);
-                return { ok: false, error: 'ORDER_ALREADY_CLOSED', message: '订单已被取消或结束', order: publicOrderView(closed) };
+                const submittingOrder = await store.updateActiveGeminiOrder(orderNo, {
+                    orbitcardScope: prepared.scope,
+                    orbitcardCardId: prepared.cardId,
+                    cardJobKey: prepared.jobKey,
+                    cardLast4: prepared.last4,
+                    fundingMode: prepared.fundingMode,
+                    fundingKey: prepared.fundingKey,
+                    fundingAmount: prepared.funded ? prepared.fundingAmount : null,
+                    triedCardIds: [prepared.cardId],
+                    stage: 'SUBMITTING',
+                    stageLabel: '支付卡已就绪，正在提交 Google AI 订阅...'
+                });
+                if (!submittingOrder) {
+                    prepared.cardPayload = null;
+                    secretPwd = '';
+                    secretTotp = '';
+                    retryCookies.delete(orderNo);
+                    await store.settleExternalCardUse?.(prepared.jobKey, { outcome: 'released', disableCard: false }).catch(() => {});
+                    const closed = await store.getGeminiOrderByNo(orderNo);
+                    return { ok: false, error: 'ORDER_ALREADY_CLOSED', message: '订单已被取消或结束', order: publicOrderView(closed) };
+                }
+                await store.appendGeminiOrderLog(orderNo,
+                    prepared.funded
+                        ? `已分配共享卡 ****${prepared.last4}，完成 Gemini 独立补款 ${prepared.fundingAmount} USD（策略：${prepared.fundingMode}），正在提交订阅`
+                        : `已分配共享卡 ****${prepared.last4}（余额充足，免补款），正在提交订阅`
+                );
             }
-            await store.appendGeminiOrderLog(orderNo,
-                prepared.funded
-                    ? `已分配共享卡 ****${prepared.last4}，完成 Gemini 独立补款 ${prepared.fundingAmount} USD（策略：${prepared.fundingMode}），正在提交订阅`
-                    : `已分配共享卡 ****${prepared.last4}（余额充足，免补款），正在提交订阅`
-            );
 
             const proxy = resolveProxy(cfg, finalCountry);
-            const allowedRegions = Array.isArray(cfg.allowed_regions) && cfg.allowed_regions.length ? cfg.allowed_regions : undefined;
+            const lockOpts = resolveRegionLockOptions(cfg);
             const created = await upstream.createOrder({
                 planId: plan.upstreamPlanId,
+                orderMode: normalizedMode,
+                useExistingCard: reuseCard,
+                cardLast4: normalizedLast4,
                 countryCode: finalCountry,
-                allowedRegions,
+                ...lockOpts,
                 sessionId: slot.sessionId,
                 sessionToken: slot.sessionToken,
-                cardPayload: prepared.cardPayload,
-                proxy
+                cardPayload: prepared ? prepared.cardPayload : null,
+                proxy,
+                googlePassword: secretPwd,
+                totpSecret: secretTotp
             });
-            // Drop sensitive card payload reference immediately after HTTP submission.
-            prepared.cardPayload = null;
+            // Drop sensitive card payload and optional credentials immediately after HTTP submission.
+            if (prepared) prepared.cardPayload = null;
+            secretPwd = '';
+            secretTotp = '';
 
             if (submitOutcomeUnknown(created)) {
                 retryCookies.delete(orderNo);
@@ -791,7 +1238,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             }
             if (!created.ok) {
                 const errMsg = sanitizeCustomerReason(created.detail || created.error || '提交上游订阅订单失败');
-                const cardFail = isCardRelatedFailure(created.data, `${created.error || ''} ${errMsg}`);
+                const cardFail = !reuseCard && isCardRelatedFailure(created.data, `${created.error || ''} ${errMsg}`);
                 const failedOrder = await store.settleGeminiOrderFailure({
                     orderNo,
                     status: 'FAILED',
@@ -814,13 +1261,13 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                 stage: classified.stage,
                 stageLabel: classified.label,
                 upstreamOrderId: created.orderId || created.order?.id || null,
-                upstreamStatus: created.order?.status || 'QUEUED',
+                upstreamStatus: created.order?.status || 'SESSION_RECEIVED',
                 upstreamSnapshot: created.order || null
             });
             if (!runningOrder) return cancelLateUpstreamOrder(orderNo, created);
-            await store.appendGeminiOrderLog(orderNo, `已提交至开通引擎（单号 ${created.orderId || '-'}），正在自动绑卡并激活订阅`);
+            await store.appendGeminiOrderLog(orderNo, `已提交至开通引擎（单号 ${created.orderId || '-'}），正在自动执行订阅`);
             startPolling(orderNo);
-            return { ok: true, order: publicOrderView(runningOrder) };
+            return { ok: true, order: publicOrderView(runningOrder, { allowUserRegionConfirm: Boolean(cfg.allow_user_region_confirm) }) };
         } finally {
             inFlight.delete(orderNo);
         }
@@ -976,11 +1423,13 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         }
 
         const proxy = resolveProxy(cfg, order.countryCode);
-        const allowedRegions = Array.isArray(cfg.allowed_regions) && cfg.allowed_regions.length ? cfg.allowed_regions : undefined;
+        const lockOpts = resolveRegionLockOptions(cfg);
         const created = await upstream.createOrder({
             planId: order.upstreamPlanId,
+            orderMode: order.orderMode || 'new',
+            useExistingCard: false,
             countryCode: order.countryCode,
-            allowedRegions,
+            ...lockOpts,
             sessionId,
             sessionToken,
             cardPayload: prepared.cardPayload,
@@ -1103,13 +1552,16 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                 retryCookies.delete(order.orderNo);
                 const payNote = upstreamOrder?.payment_amount != null && upstreamOrder?.payment_currency
                     ? `，实扣 ${upstreamOrder.payment_amount} ${upstreamOrder.payment_currency}` : '';
+                const cardNote = order.useExistingCard || !order.orbitcardCardId
+                    ? `复用账号已绑卡${payNote}`
+                    : `共享卡 ****${order.cardLast4} 已计入 3 次共享上限${payNote}`;
                 const settled = await store.settleGeminiOrderSuccess({
                     orderNo: order.orderNo,
                     upstreamOrderId: upstreamOrder.id || order.upstreamOrderId,
                     upstreamStatus: upstreamOrder.status || 'SUBSCRIPTION_ACTIVE',
                     upstreamSnapshot: upstreamOrder,
                     durationMs: computeDurationMs({ ...order, status: 'SUCCESS', finishedAt: new Date().toISOString() }),
-                    logMessage: `Google AI 订阅已成功激活（共享卡 ****${order.cardLast4} 已计入 3 次共享上限${payNote}）`
+                    logMessage: `Google AI 订阅已成功激活（${cardNote}）`
                 });
                 audit({
                     jobKey: order.cardJobKey || order.orderNo,
@@ -1143,7 +1595,7 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
 
             if (classified.state === 'FAILED') {
                 const errMsg = classified.errorMessage || '开通失败';
-                const cardFail = isCardRelatedFailure(upstreamOrder, errMsg);
+                const cardFail = !order.useExistingCard && Boolean(order.orbitcardCardId) && isCardRelatedFailure(upstreamOrder, errMsg);
                 const canRetry = cardFail && cfg.auto_retry_on_card_fail && Number(order.retryCount || 0) < Number(order.retryMax ?? 1);
                 if (canRetry) {
                     return handleCardFailureRetry(order, cfg, errMsg);
@@ -1170,16 +1622,31 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
                 return settled;
             }
 
-            // Still running
-            const changed = order.stage !== classified.stage || order.stageLabel !== classified.label || order.upstreamStatus !== upstreamOrder.status;
+            // Still running (including interactive AWAITING_3DS / AWAITING_REGION_CONFIRM)
+            const prevThreeDsVer = order.threeDs?.screenshotVersion ?? order.upstreamSnapshot?.threeDs?.screenshotVersion ?? null;
+            const nextThreeDsVer = upstreamOrder.threeDs?.screenshotVersion ?? null;
+            const prevThreeDsPhase = order.threeDs?.phase ?? order.upstreamSnapshot?.threeDs?.phase ?? null;
+            const nextThreeDsPhase = upstreamOrder.threeDs?.phase ?? null;
+            const changed = order.stage !== classified.stage
+                || order.stageLabel !== classified.label
+                || order.upstreamStatus !== upstreamOrder.status
+                || prevThreeDsVer !== nextThreeDsVer
+                || prevThreeDsPhase !== nextThreeDsPhase;
             if (!changed) return order;
+            const enteredRegionConfirm = order.stage !== 'AWAITING_REGION_CONFIRM' && classified.stage === 'AWAITING_REGION_CONFIRM';
+            const enteredThreeDs = order.stage !== 'AWAITING_3DS' && classified.stage === 'AWAITING_3DS';
             const updated = await store.updateGeminiOrder(order.orderNo, {
                 stage: classified.stage,
                 stageLabel: classified.label,
                 upstreamStatus: upstreamOrder.status || order.upstreamStatus,
                 upstreamSnapshot: upstreamOrder
             });
-            await store.appendGeminiOrderLog(order.orderNo, classified.label);
+            if (order.stage !== classified.stage || order.stageLabel !== classified.label) {
+                await store.appendGeminiOrderLog(order.orderNo, classified.label, enteredRegionConfirm || enteredThreeDs ? 'warn' : 'info');
+            }
+            if (enteredRegionConfirm) {
+                notify('region_confirm', updated).catch(() => {});
+            }
             return updated;
         } finally {
             syncingOrders.delete(orderNo);
@@ -1204,7 +1671,187 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
             const refreshed = await syncOrderStatus(order.orderNo).catch(() => order);
             if (refreshed) order = refreshed;
         }
-        return { ok: true, order: authorized ? publicOrderView(order) : redactedOrderView(order) };
+        const cfg = authorized ? await store.getGeminiConfig() : null;
+        return {
+            ok: true,
+            order: authorized
+                ? publicOrderView(order, { allowUserRegionConfirm: Boolean(cfg?.allow_user_region_confirm) })
+                : redactedOrderView(order)
+        };
+    }
+
+    async function authorizeOrderAccess(orderNo, { cdk = '', isAdmin = false } = {}) {
+        const order = await store.getGeminiOrderByNo(String(orderNo || '').trim());
+        if (!order) return { ok: false, status: 404, error: 'ORDER_NOT_FOUND', message: '订单不存在' };
+        if (!isAdmin && !cdkMatches(order, cdk)) {
+            return { ok: false, status: 404, error: 'ORDER_NOT_FOUND', message: '订单不存在或 CDK 校验不匹配' };
+        }
+        return { ok: true, order };
+    }
+
+    async function getThreeDsState(orderNo, { cdk = '', isAdmin = false } = {}) {
+        const auth = await authorizeOrderAccess(orderNo, { cdk, isAdmin });
+        if (!auth.ok) return auth;
+        const order = auth.order;
+        if (order.status !== 'RUNNING' || !order.upstreamOrderId) {
+            return { ok: false, status: 409, error: 'THREE_DS_NOT_ACTIVE', message: '当前订单未处于 3DS 验证状态', order: publicOrderView(order, { includeInternal: isAdmin }) };
+        }
+        const res = await upstream.getOrderThreeDs(order.upstreamOrderId);
+        if (!res.ok) {
+            if (res.status === 409 || res.error === 'THREE_DS_NOT_ACTIVE') {
+                const synced = await syncOrderStatus(order.orderNo).catch(() => order);
+                return { ok: false, status: 409, error: 'THREE_DS_NOT_ACTIVE', message: res.detail || '3DS 验证已结束，请刷新订单状态', order: publicOrderView(synced || order, { includeInternal: isAdmin }) };
+            }
+            return { ok: false, status: res.status || 400, error: res.error || 'THREE_DS_QUERY_FAILED', message: res.detail || '查询 3DS 状态失败' };
+        }
+        const sanitized = sanitizeThreeDsView(order, res.threeDs, { isAdmin });
+        return { ok: true, status: res.status || order.upstreamStatus, threeDs: sanitized };
+    }
+
+    async function getThreeDsScreenshot(orderNo, { cdk = '', isAdmin = false, format = 'base64' } = {}) {
+        const auth = await authorizeOrderAccess(orderNo, { cdk, isAdmin });
+        if (!auth.ok) return auth;
+        const order = auth.order;
+        if (order.status !== 'RUNNING' || !order.upstreamOrderId) {
+            return { ok: false, status: 409, error: 'THREE_DS_NOT_ACTIVE', message: '当前订单未处于 3DS 验证状态' };
+        }
+        const res = await upstream.getOrderThreeDsScreenshot(order.upstreamOrderId, { format });
+        if (!res.ok) {
+            return { ok: false, status: res.status || 404, error: res.error || 'THREE_DS_SCREENSHOT_NOT_FOUND', message: res.detail || '当前暂无 3DS 画面截图' };
+        }
+        return res;
+    }
+
+    async function submitThreeDsAction(orderNo, { cdk = '', isAdmin = false, action, code, label, x, y } = {}) {
+        const auth = await authorizeOrderAccess(orderNo, { cdk, isAdmin });
+        if (!auth.ok) return auth;
+        const order = auth.order;
+        if (order.status !== 'RUNNING' || !order.upstreamOrderId) {
+            return { ok: false, status: 409, error: 'THREE_DS_NOT_ACTIVE', message: '当前订单未处于 3DS 验证状态' };
+        }
+        const act = String(action || '').trim();
+        if (!THREE_DS_ACTIONS.includes(act)) {
+            return { ok: false, status: 400, error: 'INVALID_THREE_DS_ACTION', message: '不支持的 3DS 操作类型' };
+        }
+        const payload = { action: act };
+        if (act === 'submit_code') {
+            const cleanCode = String(code ?? '').trim();
+            if (!cleanCode || cleanCode.length > 32) {
+                return { ok: false, status: 400, error: 'INVALID_THREE_DS_ACTION', message: '请输入 1–32 位 3DS 验证码' };
+            }
+            payload.code = cleanCode;
+        } else if (act === 'click_button') {
+            const cleanLabel = String(label ?? '').trim();
+            if (!cleanLabel || cleanLabel.length > 80) {
+                return { ok: false, status: 400, error: 'INVALID_THREE_DS_ACTION', message: '按钮名称须为 1–80 字符' };
+            }
+            payload.label = cleanLabel;
+        } else if (act === 'click_point') {
+            const nx = Number(x);
+            const ny = Number(y);
+            if (!Number.isFinite(nx) || !Number.isFinite(ny) || nx < 0 || nx > 1 || ny < 0 || ny > 1) {
+                return { ok: false, status: 400, error: 'INVALID_THREE_DS_ACTION', message: '点击坐标 x、y 须为 0 到 1 之间的数值' };
+            }
+            payload.x = nx;
+            payload.y = ny;
+        }
+
+        const res = await upstream.submitOrderThreeDsAction(order.upstreamOrderId, payload);
+        if (!res.ok) {
+            return { ok: false, status: res.status || 400, error: res.error || 'THREE_DS_ACTION_FAILED', message: res.detail || '提交 3DS 验证操作失败' };
+        }
+        const actor = isAdmin ? '管理员' : '用户';
+        // Never log OTP verification code!
+        const actionDesc = act === 'submit_code' ? '提交了 3DS 验证码' : act === 'click_point' ? '点击了 3DS 验证画面' : `执行了 3DS 操作（${act}）`;
+        await store.appendGeminiOrderLog(order.orderNo, `${actor}${actionDesc}`, 'info');
+        startPolling(order.orderNo);
+        return {
+            ok: true,
+            actionId: res.actionId,
+            action: res.action || act,
+            threeDs: res.threeDs ? sanitizeThreeDsView(order, res.threeDs, { isAdmin }) : null
+        };
+    }
+
+    async function getRegionConfirmState(orderNo, { cdk = '', isAdmin = false } = {}) {
+        const auth = await authorizeOrderAccess(orderNo, { cdk, isAdmin });
+        if (!auth.ok) return auth;
+        const order = auth.order;
+        if (order.status !== 'RUNNING' || !order.upstreamOrderId) {
+            return { ok: false, status: 409, error: 'REGION_CONFIRM_NOT_ACTIVE', message: '当前订单未处于锁区等待确认状态', order: publicOrderView(order, { includeInternal: isAdmin }) };
+        }
+        const cfg = await store.getGeminiConfig();
+        const res = await upstream.getOrderRegionConfirm(order.upstreamOrderId);
+        if (!res.ok) {
+            if (res.status === 409 || res.error === 'REGION_CONFIRM_NOT_ACTIVE') {
+                const synced = await syncOrderStatus(order.orderNo).catch(() => order);
+                return { ok: false, status: 409, error: 'REGION_CONFIRM_NOT_ACTIVE', message: res.detail || '锁区确认状态已结束', order: publicOrderView(synced || order, { includeInternal: isAdmin }) };
+            }
+            return { ok: false, status: res.status || 400, error: res.error || 'REGION_CONFIRM_QUERY_FAILED', message: res.detail || '查询锁区确认状态失败' };
+        }
+        return {
+            ok: true,
+            orderId: order.orderNo,
+            status: res.status || order.upstreamStatus,
+            lockedRegion: res.lockedRegion || order.lockedRegion,
+            regionConfirm: sanitizeRegionConfirmView(order, res.regionConfirm, {
+                includeInternal: isAdmin,
+                allowUserRegionConfirm: Boolean(cfg.allow_user_region_confirm)
+            })
+        };
+    }
+
+    async function submitRegionConfirmAction(orderNo, { cdk = '', isAdmin = false, action, confirmRegion = '' } = {}) {
+        const auth = await authorizeOrderAccess(orderNo, { cdk, isAdmin });
+        if (!auth.ok) return auth;
+        const order = auth.order;
+        if (order.status !== 'RUNNING' || !order.upstreamOrderId) {
+            return { ok: false, status: 409, error: 'REGION_CONFIRM_NOT_ACTIVE', message: '当前订单未处于锁区等待确认状态' };
+        }
+        const act = String(action || '').trim().toLowerCase();
+        if (!REGION_CONFIRM_ACTIONS.includes(act)) {
+            return { ok: false, status: 400, error: 'INVALID_REGION_CONFIRM_ACTION', message: '锁区确认操作仅支持 continue 或 cancel' };
+        }
+        const cfg = await store.getGeminiConfig();
+        if (!isAdmin && act === 'continue' && !cfg.allow_user_region_confirm) {
+            return { ok: false, status: 403, error: 'REGION_CONFIRM_ADMIN_ONLY', message: '该锁区订单需由管理员确认按锁定地区继续，您也可以选择取消订单' };
+        }
+        const lockedRegion = String(order.lockedRegion || order.regionConfirm?.lockedRegion || order.upstreamSnapshot?.lockedRegion || '').trim().toUpperCase();
+        const reqRegion = String(confirmRegion || '').trim().toUpperCase();
+        if (act === 'continue' && reqRegion && lockedRegion && reqRegion !== lockedRegion) {
+            return { ok: false, status: 400, error: 'REGION_CONFIRM_MISMATCH', message: `只能按账号实际锁定地区 ${lockedRegion} 继续，不能指定为 ${reqRegion}` };
+        }
+        const finalRegion = act === 'continue' ? (reqRegion || lockedRegion || undefined) : undefined;
+        const payload = act === 'continue'
+            ? { action: 'continue', ...(finalRegion ? { confirmRegion: finalRegion } : {}) }
+            : { action: 'cancel' };
+
+        const res = await upstream.submitOrderRegionConfirm(order.upstreamOrderId, payload);
+        if (!res.ok) {
+            return { ok: false, status: res.status || 400, error: res.error || 'REGION_CONFIRM_FAILED', message: res.detail || '提交锁区确认操作失败' };
+        }
+        const actor = isAdmin ? '管理员' : '用户';
+        await store.appendGeminiOrderLog(
+            order.orderNo,
+            act === 'continue'
+                ? `${actor}已确认按锁定地区 ${res.confirmRegion || finalRegion || lockedRegion || ''} 继续执行付款`
+                : `${actor}已拒绝锁区订单并请求取消`,
+            act === 'continue' ? 'info' : 'warn'
+        );
+        startPolling(order.orderNo);
+        return {
+            ok: true,
+            actionId: res.actionId,
+            action: act,
+            confirmRegion: res.confirmRegion || finalRegion || null,
+            lockedRegion: res.lockedRegion || lockedRegion || null,
+            regionConfirm: res.regionConfirm
+                ? sanitizeRegionConfirmView(order, res.regionConfirm, {
+                    includeInternal: isAdmin,
+                    allowUserRegionConfirm: Boolean(cfg.allow_user_region_confirm)
+                })
+                : null
+        };
     }
 
     async function cancelOrder(orderNo) {
@@ -1327,11 +1974,18 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
         verifyCdk,
         createRedeemSlot,
         uploadManualCookies,
+        pushExtensionSession,
+        probeExtensionSession,
         getSlotStatus,
         submitRedemption,
         syncOrderStatus,
         continueCardRetry,
         lookupOrder,
+        getThreeDsState,
+        getThreeDsScreenshot,
+        submitThreeDsAction,
+        getRegionConfirmState,
+        submitRegionConfirmAction,
         cancelOrder,
         releaseCdk,
         recoverActiveOrders,
@@ -1343,5 +1997,6 @@ function createGeminiRedeemService({ store, upstream, cardBridge, fundingService
 module.exports = {
     createGeminiRedeemService,
     isCardRelatedFailure,
-    classifyUpstreamOrder
+    classifyUpstreamOrder,
+    isValidTotpSecret
 };

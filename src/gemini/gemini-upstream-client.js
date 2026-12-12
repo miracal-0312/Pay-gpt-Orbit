@@ -3,7 +3,7 @@
 const { normalizeUpstreamUrl } = require('./gemini-config');
 
 // HTTP client for https://gemini.vpss.eu.cc/api/v1/*
-// Never logs card numbers, CVV, cookies, or Bearer tokens.
+// Never logs card numbers, CVV, cookies, passwords, TOTP secrets, or Bearer tokens.
 function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, allowLocal = false }) {
     async function resolveCfg(override = {}) {
         const saved = await getConfig({ includeSecrets: true });
@@ -18,7 +18,7 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         return { baseUrl, apiKey };
     }
 
-    async function request(pathname, { method = 'GET', body = null, timeoutMs = 25000, override = {} } = {}) {
+    async function request(pathname, { method = 'GET', body = null, extraHeaders = null, timeoutMs = 25000, override = {}, binary = false } = {}) {
         let cfg;
         try {
             cfg = await resolveCfg(override);
@@ -29,9 +29,10 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
             return { ok: false, status: 401, error: 'UPSTREAM_KEY_MISSING', detail: '尚未配置 Gemini 上游 API Key' };
         }
         const headers = {
-            Accept: 'application/json',
+            Accept: binary ? 'image/png, application/json' : 'application/json',
             Authorization: `Bearer ${cfg.apiKey}`,
-            'X-API-Key': cfg.apiKey
+            'X-API-Key': cfg.apiKey,
+            ...(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {})
         };
         if (body !== null) headers['Content-Type'] = 'application/json';
         const url = `${cfg.baseUrl}${pathname}`;
@@ -52,6 +53,15 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
                 detail: `无法连接 Gemini 上游接口 (${cfg.baseUrl}): ${error?.message || 'network_error'}`
             };
         }
+
+        if (binary && res.ok) {
+            const contentType = String(res.headers?.get?.('content-type') || 'image/png');
+            if (!contentType.includes('application/json')) {
+                const buf = Buffer.from(await res.arrayBuffer());
+                return { ok: true, status: res.status, contentType, buffer: buf };
+            }
+        }
+
         const text = await res.text();
         let data = {};
         try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { raw: text.slice(0, 300) }; }
@@ -72,6 +82,9 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         if (!me.ok) return me;
         const plansRes = await request('/api/v1/plans', { override, timeoutMs: 10000 });
         const cfg = await resolveCfg(override);
+        const plans = plansRes.ok
+            ? (Array.isArray(plansRes.data) ? plansRes.data : (plansRes.data?.plans || []))
+            : [];
         return {
             ok: true,
             baseUrl: cfg.baseUrl,
@@ -79,7 +92,7 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
             credits: me.data?.user?.credits ?? null,
             creditCostPerOrder: me.data?.creditCostPerOrder ?? 1,
             refundOnFail: me.data?.refundOnFail ?? true,
-            plans: plansRes.ok ? (plansRes.data?.plans || []) : []
+            plans
         };
     }
 
@@ -95,15 +108,20 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         };
     }
 
-    async function pushSessionCookies({ sessionId, sessionToken, email, cookies, userAgent }) {
+    async function pushSessionCookies({ sessionId, sessionToken, email, cookies, userAgent, accountCount, authuser, gaia }) {
+        const body = {
+            sessionToken,
+            email,
+            cookies,
+            ...(userAgent ? { userAgent } : {}),
+            ...(Number.isInteger(accountCount) && accountCount > 0 ? { accountCount } : {}),
+            ...(Number.isInteger(authuser) && authuser >= 0 ? { authuser } : {}),
+            ...(typeof gaia === 'string' && gaia.trim() ? { gaia: gaia.trim() } : {})
+        };
         const r = await request(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
             method: 'POST',
-            body: {
-                sessionToken,
-                email,
-                cookies,
-                ...(userAgent ? { userAgent } : {})
-            },
+            extraHeaders: sessionToken ? { 'X-Session-Token': sessionToken } : null,
+            body,
             timeoutMs: 20000
         });
         if (!r.ok) return r;
@@ -118,15 +136,37 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         return { ok: true, session: r.data.session };
     }
 
-    async function createOrder({ planId, countryCode, allowedRegions, sessionId, sessionToken, cardPayload, proxy }) {
+    async function createOrder({
+        planId,
+        orderMode = 'new',
+        useExistingCard = false,
+        cardLast4 = '',
+        countryCode = '',
+        regionLockPolicy = '',
+        regionConfirmTimeoutSec = null,
+        allowedRegions,
+        sessionId,
+        sessionToken,
+        cardPayload = null,
+        proxy = '',
+        googlePassword = '',
+        totpSecret = ''
+    }) {
         const body = {
             plan: planId,
-            region: countryCode,
+            ...(orderMode ? { orderMode } : {}),
+            ...(useExistingCard ? { useExistingCard: true } : {}),
+            ...(useExistingCard && cardLast4 ? { cardLast4 } : {}),
+            ...(countryCode ? { region: countryCode } : {}),
+            ...(regionLockPolicy ? { regionLockPolicy } : {}),
+            ...(Number.isInteger(regionConfirmTimeoutSec) ? { regionConfirmTimeoutSec } : {}),
             ...(Array.isArray(allowedRegions) && allowedRegions.length ? { allowedRegions } : {}),
             sessionId,
             sessionToken,
-            card: cardPayload,
-            ...(proxy ? { proxy } : {})
+            ...(!useExistingCard && cardPayload ? { card: cardPayload } : {}),
+            ...(proxy ? { proxy } : {}),
+            ...(googlePassword ? { googlePassword } : {}),
+            ...(totpSecret ? { totpSecret } : {})
         };
         const r = await request('/api/v1/orders', { method: 'POST', body, timeoutMs: 30000 });
         if (!r.ok) return r;
@@ -151,6 +191,79 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         return { ok: true, order: r.data?.order };
     }
 
+    async function getOrderThreeDs(upstreamOrderId) {
+        const r = await request(`/api/v1/orders/${encodeURIComponent(upstreamOrderId)}/3ds`, { timeoutMs: 15000 });
+        if (!r.ok) return r;
+        return {
+            ok: true,
+            status: r.data?.status || null,
+            threeDs: r.data?.threeDs || r.data?.order?.threeDs || r.data
+        };
+    }
+
+    async function getOrderThreeDsScreenshot(upstreamOrderId, { format = 'base64' } = {}) {
+        const isBase64 = format === 'base64';
+        const qs = isBase64 ? '?format=base64' : '';
+        const r = await request(`/api/v1/orders/${encodeURIComponent(upstreamOrderId)}/3ds/screenshot${qs}`, {
+            timeoutMs: 15000,
+            binary: !isBase64
+        });
+        if (!r.ok) return r;
+        if (!isBase64 && r.buffer) {
+            return { ok: true, mimeType: r.contentType || 'image/png', buffer: r.buffer };
+        }
+        return {
+            ok: true,
+            mimeType: r.data?.mimeType || 'image/png',
+            screenshotVersion: r.data?.screenshotVersion ?? null,
+            dataUrl: r.data?.dataUrl || ''
+        };
+    }
+
+    async function submitOrderThreeDsAction(upstreamOrderId, payload) {
+        const r = await request(`/api/v1/orders/${encodeURIComponent(upstreamOrderId)}/3ds/action`, {
+            method: 'POST',
+            body: payload,
+            timeoutMs: 20000
+        });
+        if (!r.ok) return r;
+        return {
+            ok: true,
+            actionId: r.data?.actionId || null,
+            action: r.data?.action || payload?.action || null,
+            threeDs: r.data?.threeDs || null
+        };
+    }
+
+    async function getOrderRegionConfirm(upstreamOrderId) {
+        const r = await request(`/api/v1/orders/${encodeURIComponent(upstreamOrderId)}/region-confirm`, { timeoutMs: 15000 });
+        if (!r.ok) return r;
+        return {
+            ok: true,
+            orderId: r.data?.orderId || upstreamOrderId,
+            status: r.data?.status || null,
+            lockedRegion: r.data?.lockedRegion || r.data?.regionConfirm?.lockedRegion || null,
+            regionConfirm: r.data?.regionConfirm || null
+        };
+    }
+
+    async function submitOrderRegionConfirm(upstreamOrderId, payload) {
+        const r = await request(`/api/v1/orders/${encodeURIComponent(upstreamOrderId)}/region-confirm`, {
+            method: 'POST',
+            body: payload,
+            timeoutMs: 20000
+        });
+        if (!r.ok) return r;
+        return {
+            ok: true,
+            actionId: r.data?.actionId || null,
+            action: r.data?.action || payload?.action || null,
+            confirmRegion: r.data?.confirmRegion || null,
+            lockedRegion: r.data?.lockedRegion || null,
+            regionConfirm: r.data?.regionConfirm || null
+        };
+    }
+
     return {
         testConnection,
         createSessionSlot,
@@ -158,7 +271,12 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         getSessionStatus,
         createOrder,
         getOrderStatus,
-        cancelOrder
+        cancelOrder,
+        getOrderThreeDs,
+        getOrderThreeDsScreenshot,
+        submitOrderThreeDsAction,
+        getOrderRegionConfirm,
+        submitOrderRegionConfirm
     };
 }
 

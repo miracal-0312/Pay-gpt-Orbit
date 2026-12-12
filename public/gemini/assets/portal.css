@@ -1250,9 +1250,24 @@ body {
 .progress-bar-fill.pct-30 { width: 30%; }
 .progress-bar-fill.pct-50 { width: 50%; }
 .progress-bar-fill.pct-65 { width: 65%; }
+.progress-bar-fill.pct-80 { width: 80%; }
 .progress-bar-fill.pct-100 { width: 100%; }
 .progress-bar-fill.fill-bad { background: #dc4c4c; }
 .progress-bar-fill.fill-ok { background: #2e9e5b; }
+.progress-bar-fill.fill-running {
+  background: linear-gradient(90deg, var(--primary-2), var(--primary), var(--primary-2));
+  background-size: 200% 100%;
+  animation: progressShimmer 1.6s linear infinite;
+}
+@keyframes progressShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.order-retry-wrap {
+  margin-top: 10px;
+  display: flex;
+  justify-content: flex-start;
+}
 .notice-bar.notice-mb { margin-bottom: 12px; }
 .notice-bar.notice-bad { border-color: rgba(220, 76, 76, 0.45); background: rgba(220, 76, 76, 0.08); }
 .notice-bar.notice-warn { border-color: rgba(217, 119, 6, 0.45); background: rgba(245, 158, 11, 0.12); }
@@ -1383,4 +1398,137 @@ body {
 @media (max-width: 980px) {
   .precheck-grid.precheck-grid-3 { grid-template-columns: 1fr; }
   .faq-grid { grid-template-columns: 1fr; }
+}
+
+/* Step 2: Order Mode & Optional Reauth/2FA */
+.order-mode-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--bg-soft);
+  border: 1.5px solid var(--border);
+}
+.existing-card-wrap {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+.advanced-opt {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.advanced-opt summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--muted);
+}
+.advanced-opt-body {
+  margin-top: 10px;
+}
+.advanced-opt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+@media (max-width: 760px) {
+  .advanced-opt-grid { grid-template-columns: 1fr; }
+}
+
+/* Step 3: Interactive 3DS & Region Lock Confirmation Panels */
+.tds-panel,
+.rc-panel {
+  margin-top: 14px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--bg-soft);
+  border: 1.5px solid var(--border-strong);
+}
+.tds-panel-head,
+.rc-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.tds-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tds-prompt {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-strong);
+}
+.tds-screen-wrap {
+  position: relative;
+  margin: 10px 0 12px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1.5px solid var(--border-strong);
+  background: #111;
+  text-align: center;
+}
+.tds-screen-img {
+  display: block;
+  width: 100%;
+  max-height: 440px;
+  object-fit: contain;
+  cursor: crosshair;
+  background: #fff;
+}
+.tds-screen-tip {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+}
+.tds-otp-row {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0;
+  flex-wrap: wrap;
+}
+.tds-otp-row .input {
+  flex: 1;
+  min-width: 160px;
+}
+.tds-actions,
+.rc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.rc-region-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+  font-weight: 800;
+  font-size: 12px;
+}
+[data-theme="dark"] .rc-region-badge {
+  color: #fbbf24;
 }

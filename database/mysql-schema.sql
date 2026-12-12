@@ -292,6 +292,8 @@ CREATE TABLE IF NOT EXISTS gemini_orders (
     cdk_code VARCHAR(32) NOT NULL,
     plan_type VARCHAR(64) NOT NULL,
     upstream_plan_id VARCHAR(64) NOT NULL,
+    order_mode VARCHAR(24) NOT NULL DEFAULT 'new',
+    use_existing_card TINYINT(1) NOT NULL DEFAULT 0,
     country_code VARCHAR(8) NOT NULL,
     email VARCHAR(255) NOT NULL DEFAULT '',
     auth_mode VARCHAR(16) NOT NULL DEFAULT 'extension',

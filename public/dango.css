@@ -177,6 +177,13 @@ body.recharge-page {
   display: block;
 }
 
+.nav-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .nav-pill {
   display: inline-flex;
   align-items: center;
@@ -191,6 +198,12 @@ body.recharge-page {
   text-decoration: none;
   box-shadow: 0 4px 12px rgba(242, 133, 155, 0.15);
   transition: transform 0.2s ease;
+}
+
+.nav-pill-gemini {
+  background: #EAF6FF;
+  border-color: #9ED0FA;
+  box-shadow: 0 4px 12px rgba(158, 208, 250, 0.22);
 }
 
 .nav-pill:hover { transform: translateY(-2px); }

@@ -16,7 +16,7 @@ const { createGeminiUpstreamClient } = require('./gemini/gemini-upstream-client'
 const { createGeminiFundingService } = require('./gemini/gemini-funding-service');
 const { createGeminiCardBridge } = require('./gemini/gemini-card-bridge');
 const { createGeminiRedeemService } = require('./gemini/gemini-redeem-service');
-const { registerGeminiRoutes, isGeminiHost, GEMINI_PUBLIC_DIR } = require('./http/gemini-http');
+const { registerGeminiRoutes, handleGeminiPortalPage } = require('./http/gemini-http');
 const { projectBusinessOrder } = require('./payments/order-business-status');
 const { buildCustomerGuidance } = require('./payments/customer-error-guide');
 const { notifyTelegramEvent } = require('./integrations/telegram-notify');
@@ -104,13 +104,18 @@ const geminiService = createGeminiRedeemService({
     audit: entry => runtimeLog.push(entry),
     notify: async (kind, order) => {
         if (!order) return;
-        await notifyTelegramEvent(store, kind === 'success' ? 'success' : 'failure', {
+        const eventType = kind === 'success' ? 'success' : kind === 'region_confirm' ? 'region_confirm' : 'failure';
+        const locked = order.lockedRegion || order.regionConfirm?.lockedRegion || order.upstreamSnapshot?.lockedRegion || '未知';
+        const message = kind === 'success'
+            ? `Gemini (${order.planType}) 开通成功`
+            : kind === 'region_confirm'
+                ? `Gemini (${order.planType}) 账号锁区在 ${locked}（下单地区 ${order.countryCode || '-'}），已暂停扣款，请尽快登录后台点击「按锁定地区继续」或「拒绝并取消」`
+                : `Gemini (${order.planType}) 失败: ${order.errorMessage || order.stageLabel}`;
+        await notifyTelegramEvent(store, eventType, {
             email: order.email || '',
             cdk: order.cdkCode,
             jobKey: order.orderNo,
-            message: kind === 'success'
-                ? `Gemini (${order.planType}) 开通成功`
-                : `Gemini (${order.planType}) 失败: ${order.errorMessage || order.stageLabel}`
+            message
         });
     }
 });
@@ -143,14 +148,10 @@ app.use((req, res, next) => {
 });
 app.use(createRequestGuard());
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '256kb' }));
-// Serve Kawaii Cat Gemini frontend on gemini.yzwai.cc (or /gemini, /redeem) BEFORE Pay-gpt-Orbit's default public/index.html.
-app.get(['/', '/gemini', '/redeem'], (req, res, next) => {
-    if (req.path === '/' && !isGeminiHost(req)) return next();
-    res.setHeader('Cache-Control', 'no-cache');
-    return res.sendFile(require('node:path').join(GEMINI_PUBLIC_DIR, 'index.html'));
-});
+// Serve Kawaii Cat Gemini frontend on gemini.yzwai.cc and redirect /gemini, /redeem on pay.yzwai.cc to https://gemini.yzwai.cc/.
+app.get(['/', '/gemini', '/redeem'], handleGeminiPortalPage);
 const { authenticateAdmin, requireSecondaryAuth } = require('./http/admin-http')(app, { store, ensureStoreReady, getTotalActiveJobs: () => waitingQueue.activeCount(), cardService, manualService, emailNotifications });
-registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, upstream: geminiUpstream, authenticateAdmin, requireSecondaryAuth });
+registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, upstream: geminiUpstream, authenticateAdmin, requireSecondaryAuth, mountPortalRoute: false });
 
 async function publicPlans() {
     const cfg = typeof store.getGptApiConfig === 'function' ? await store.getGptApiConfig() : {};
