@@ -276,8 +276,61 @@ function createGeminiUpstreamClient({ getConfig, fetchImpl = globalThis.fetch, a
         };
     }
 
+    async function probeReadOnlyEndpoints() {
+        const checks = [
+            { id: 'health', method: 'GET', path: '/health', label: '上游存活探针' },
+            { id: 'me', method: 'GET', path: '/api/v1/me', label: '账号信息与剩余次数' },
+            { id: 'plans', method: 'GET', path: '/api/v1/plans', label: '可用 AI 订阅套餐目录' },
+            { id: 'orders', method: 'GET', path: '/api/v1/orders?limit=5', label: '上游最近订单列表' },
+            { id: 'ext_version', method: 'GET', path: '/api/public/extension/version', label: '浏览器扩展版本查询' },
+            { id: 'portal_version', method: 'GET', path: '/api/public/cdk-portal/version', label: 'CDK 兑换站版本查询' }
+        ];
+        let baseUrl = '';
+        try { baseUrl = (await resolveCfg()).baseUrl; } catch (_) { baseUrl = ''; }
+        const results = [];
+        for (const item of checks) {
+            const started = Date.now();
+            const r = await request(item.path, { method: item.method, timeoutMs: 10000 });
+            const elapsed_ms = Date.now() - started;
+            let summary = '';
+            if (r.ok) {
+                if (item.id === 'health') summary = r.data?.ok ? '服务在线 (ok: true)' : '已响应';
+                else if (item.id === 'me') summary = `账号 ${r.data?.user?.username || r.data?.user?.email || '已认证'} · 剩余 ${r.data?.user?.credits ?? '—'} 次 · 失败退次 ${r.data?.refundOnFail !== false ? '开启' : '关闭'}`;
+                else if (item.id === 'plans') {
+                    const list = Array.isArray(r.data) ? r.data : (r.data?.plans || []);
+                    summary = `返回 ${list.length} 个 AI 套餐（${list.map(p => p.id || p.name).slice(0, 6).join('、')}）`;
+                } else if (item.id === 'orders') {
+                    const list = Array.isArray(r.data) ? r.data : (r.data?.orders || []);
+                    summary = `最近 ${list.length} 笔上游订单可读`;
+                } else if (item.id === 'ext_version') summary = `推荐扩展版本 v${r.data?.version || '—'}`;
+                else if (item.id === 'portal_version') summary = `门户版本 v${r.data?.version || '—'}`;
+            } else {
+                summary = `${r.error || 'FAILED'}${r.detail ? `：${String(r.detail).slice(0, 140)}` : ''}`;
+            }
+            results.push({
+                id: item.id,
+                label: item.label,
+                method: item.method,
+                path: item.path,
+                mode: 'read_only',
+                ok: Boolean(r.ok),
+                status: r.status ?? null,
+                elapsed_ms,
+                summary
+            });
+        }
+        return {
+            ok: results.every(x => x.ok),
+            baseUrl,
+            passed: results.filter(x => x.ok).length,
+            total: results.length,
+            results
+        };
+    }
+
     return {
         testConnection,
+        probeReadOnlyEndpoints,
         createSessionSlot,
         pushSessionCookies,
         getSessionStatus,

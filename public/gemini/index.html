@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Gemini AI 自助兑换中心</title>
   <link rel="icon" type="image/png" href="/assets/cats/cat-logo.png">
-  <link rel="stylesheet" href="/assets/portal.css?v=2.6.0">
+  <link rel="stylesheet" href="/assets/portal.css?v=2.11.0">
 </head>
 <body>
   <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
@@ -19,7 +19,7 @@
         </span>
         <div class="brand-text">
           <div class="brand-name" id="site-name">Gemini AI 自助兑换中心</div>
-          <div class="brand-sub" id="site-subtitle">Google AI Pro / Ultra 专属 CDK 自动开通</div>
+          <div class="brand-sub" id="site-subtitle">Google AI Plus / Pro / Ultra 专属 CDK 自动开通</div>
         </div>
       </a>
 
@@ -116,8 +116,9 @@
         </div>
       </div>
 
-      <!-- 主工作区：左侧猫耳兑换卡 + 右侧三栏套餐卡 -->
+      <!-- 主工作区：左侧猫耳兑换卡 + 右侧套餐展示区 -->
       <div class="redeem-workspace" id="redeem-workspace" data-active-step="1">
+        <div class="cdk-left-col">
         <div class="cdk-card-shell">
           <span class="card-ear card-ear-l" aria-hidden="true"></span>
           <span class="card-ear card-ear-r" aria-hidden="true"></span>
@@ -127,14 +128,25 @@
           <div class="card redeem-card">
             <!-- Step 1: CDK Verify -->
             <div class="step-panel" id="panel-step-1">
+              <div class="cdk-card-head">
+                <h2>输入 CDK 兑换码</h2>
+                <p>支持 Plus / Pro 月付与年付 · Ultra 5X / 20X</p>
+              </div>
               <div class="field-group cdk-field-group">
-                <label for="cdk-input">请输入您的 CDK 兑换码</label>
+                <label class="sr-only" for="cdk-input">请输入您的 CDK 兑换码</label>
                 <div class="cdk-input-box">
                   <span class="input-paw" aria-hidden="true">🐾</span>
-                  <input id="cdk-input" class="input input-cdk mono" type="text" placeholder="例如：GMN-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+                  <input id="cdk-input" name="cdk_redeem_code" class="input input-cdk mono" type="text" placeholder="请输入 CDK，例如：GMN-XXXX-XXXX" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
+                  <button id="btn-clear-cdk" class="input-clear-btn hidden" type="button" title="清空输入" aria-label="清空输入">✕</button>
                 </div>
                 <button id="btn-verify-cdk" class="btn btn-primary btn-lg full-btn cdk-submit-btn" type="button">验证兑换码 🐾</button>
-                <div class="field-hint cdk-hint">若该兑换码已提交过订单，验证后将自动跳转至实时进度页面</div>
+                <div class="field-hint cdk-hint">已兑换过的 CDK 验证后将自动跳转至实时进度页</div>
+              </div>
+
+              <div class="cdk-trust-row">
+                <span class="trust-chip">⚡ 自动开通</span>
+                <span class="trust-chip">🔒 无需密码</span>
+                <span class="trust-chip">🔄 失败退码</span>
               </div>
 
               <div class="verified-box hidden" id="verified-box">
@@ -153,7 +165,15 @@
                     <strong id="v-plan-storage">-</strong>
                   </div>
                   <div class="v-meta">
-                    <span class="muted">有效期</span>
+                    <span class="muted">计费周期</span>
+                    <strong id="v-plan-billing">-</strong>
+                  </div>
+                  <div class="v-meta">
+                    <span class="muted">办理方式</span>
+                    <strong id="v-plan-modes">新号开通</strong>
+                  </div>
+                  <div class="v-meta">
+                    <span class="muted">CDK 有效期</span>
                     <strong id="v-cdk-expires">长期有效</strong>
                   </div>
                 </div>
@@ -169,6 +189,18 @@
                 <span>当前 CDK：<code id="s2-cdk"></code></span>
                 <span>套餐：<strong id="s2-plan"></strong></span>
                 <button class="link-btn" id="btn-back-step-1" type="button">更换 CDK</button>
+              </div>
+
+              <!-- 专属会话位状态条（一单一会话 · 30 分钟有效） -->
+              <div class="slot-status-bar" id="slot-status-bar">
+                <div class="slot-status-left">
+                  <span class="pill pill-accent" id="slot-state-pill">等待推送</span>
+                  <span class="slot-status-text" id="slot-status-text">已分配一次性会话位，请用插件推送 Google 登录态</span>
+                </div>
+                <div class="slot-status-right">
+                  <span class="muted mono slot-countdown" id="slot-countdown"></span>
+                  <button class="btn btn-ghost btn-xs hidden" id="btn-renew-slot" type="button">重新申请会话位</button>
+                </div>
               </div>
 
               <div class="auth-mode-tabs">
@@ -202,7 +234,7 @@
               <div id="auth-panel-cookie" class="auth-panel hidden">
                 <div class="field-group">
                   <label for="manual-email">目标 Google 账号邮箱</label>
-                  <input id="manual-email" class="input" type="email" placeholder="yourname@gmail.com" autocomplete="email">
+                  <input id="manual-email" name="google_target_email" class="input" type="text" inputmode="email" placeholder="yourname@gmail.com" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
                 </div>
                 <div class="field-group">
                   <label for="manual-cookies">Google Cookie（支持 Cookie-Editor JSON 或原始 Cookie 字符串）</label>
@@ -226,7 +258,7 @@
                   </label>
                   <div id="existing-card-last4-wrap" class="field-group hidden">
                     <label for="existing-card-last4">指定已绑卡后 4 位（可选，留空自动使用 Google Play 默认付款卡）</label>
-                    <input id="existing-card-last4" class="input mono" type="text" inputmode="numeric" maxlength="4" placeholder="例如 5508">
+                    <input id="existing-card-last4" name="card_last4_opt" class="input mono" type="text" inputmode="numeric" maxlength="4" placeholder="例如 5508" autocomplete="off" data-lpignore="true" data-1p-ignore="true">
                   </div>
                 </div>
               </div>
@@ -239,11 +271,15 @@
                   <div class="advanced-opt-grid">
                     <div class="field-group">
                       <label for="google-password">Google 账号密码（可选）</label>
-                      <input id="google-password" class="input" type="password" autocomplete="off" placeholder="留空表示不提供">
+                      <div class="secret-input-wrap">
+                        <input id="google-password" name="reauth_opt_pass" class="input input-secret" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" placeholder="留空表示不提供">
+                        <button id="btn-toggle-pwd" class="secret-toggle-btn" type="button" aria-label="显示或隐藏密码">显示</button>
+                      </div>
                     </div>
                     <div class="field-group">
                       <label for="totp-secret">2FA 密钥（可选，Base32 或 otpauth://）</label>
-                      <input id="totp-secret" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="留空表示不提供">
+                      <input id="totp-secret" name="reauth_opt_totp" class="input mono" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" placeholder="例如 JBSWY3DPEHPK3PXP 或 otpauth://totp/...">
+                      <div class="field-hint hidden" id="totp-secret-err"></div>
                     </div>
                   </div>
                 </div>
@@ -251,9 +287,12 @@
 
               <!-- 会话就绪提示 -->
               <div class="session-ready-bar hidden" id="session-ready-bar">
-                <div>
-                  <span class="pill pill-ok">账号已授权就绪</span>
-                  <strong id="ready-email" class="mono"></strong>
+                <div class="session-ready-info">
+                  <div class="session-ready-head">
+                    <span class="pill pill-ok">账号已授权就绪</span>
+                    <strong id="ready-email" class="mono"></strong>
+                  </div>
+                  <div class="muted session-ready-sub" id="ready-meta">已同步登录态 · 建单后立即销毁会话 · 开通成功后自动关闭自动续费</div>
                 </div>
                 <button id="btn-submit-redeem" class="btn btn-primary btn-lg" type="button">立即兑换并开通订阅 🐾</button>
               </div>
@@ -270,8 +309,37 @@
           </div>
         </div>
 
-        <!-- 右侧支持套餐展示卡 -->
-        <div class="plans-strip" id="plans-strip"></div>
+        <div class="card cdk-mini-guide" id="cdk-mini-guide">
+          <div class="mini-guide-head">
+            <strong>🐾 兑换流程一览</strong>
+            <div class="mini-guide-links">
+              <button class="link-btn mini-guide-link" type="button" data-open-video="redeem">🎬 视频演示</button>
+              <button class="link-btn mini-guide-link" id="btn-jump-guide" type="button">详细教程 →</button>
+            </div>
+          </div>
+          <ol class="mini-guide-list">
+            <li><span class="mg-num">1</span><span>输入 CDK 验证套餐，自动识别新开或升级</span></li>
+            <li><span class="mg-num">2</span><span>用 <strong>Hajimi</strong> 插件一键同步 Google 登录态</span></li>
+            <li><span class="mg-num">3</span><span>后台自动匹配卡池开通，未成功自动退码</span></li>
+          </ol>
+        </div>
+        </div>
+
+        <!-- 右侧支持套餐展示区 -->
+        <div class="plans-showcase" id="plans-showcase">
+          <div class="plans-toolbar">
+            <div class="plans-toolbar-title">
+              <span class="plans-toolbar-dot" aria-hidden="true"></span>
+              <strong>支持兑换的 Google AI 套餐</strong>
+            </div>
+            <div class="plan-filter-tabs" role="tablist" aria-label="按计费周期筛选套餐">
+              <button class="plan-filter-btn active" data-plan-filter="all" type="button">全部</button>
+              <button class="plan-filter-btn" data-plan-filter="monthly" type="button">月付</button>
+              <button class="plan-filter-btn" data-plan-filter="annual" type="button">年付</button>
+            </div>
+          </div>
+          <div class="plans-strip" id="plans-strip"></div>
+        </div>
       </div>
 
       <!-- 兑换前必读说明 -->
@@ -291,8 +359,9 @@
               <ul class="precheck-list">
                 <li><strong>电脑端 Chrome / Edge</strong>：点击右上角下载并安装 <strong>Hajimi</strong> 猫咪插件（支持无痕模式隔离：如需在无痕窗口使用，请在扩展详情中开启「在无痕模式下启用」），登录目标 <a href="https://www.google.com/" target="_blank" rel="noopener">google.com</a> 账号后验证 CDK 即可一键推送。</li>
                 <li><strong>自动匹配地区</strong>：无需手动选择国家，后台将自动为您的账号匹配最优开通通道。</li>
-                <li><strong>支持 Plus / Pro 年付及 Ultra 升级</strong>：新账号开通请保持默认模式；已订阅同档位月付账号升级年付，或已绑卡账号升级 Ultra 时，可在第 2 步切换对应升级模式（Ultra 仅支持月付）。</li>
-                <li><strong>清理旧付款卡</strong>：新号开通时若账号已绑定其他旧卡，建议先在「付款和订阅」中移除后再提交。</li>
+                <li><strong>支持 Plus / Pro 年付及 Ultra 升级</strong>：新账号开通请保持默认模式；已订阅同档位月付账号升级年付，或已绑卡账号升级 Ultra 时，可在第 2 步切换对应升级模式（默认复用已绑卡，可选填 4 位尾号；Ultra 仅支持月付、不支持年付）。</li>
+                <li><strong>自动关闭自动续费</strong>：订阅开通成功后，系统会自动为您关闭该订阅的自动续费，不会产生后续自动扣款。</li>
+                <li><strong>清理旧付款卡</strong>：新号开通时若账号已绑定其他旧卡，建议先在「付款和订阅」中移除后再提交；单账号累计失败上限 5 次，超限需换号。</li>
                 <li><strong>Antigravity 资格说明</strong>：是否支持 Antigravity 由 Google 按账号资格独立判定。</li>
               </ul>
             </div>
@@ -306,13 +375,25 @@
               </ol>
             </div>
             <div class="precheck-block">
-              <h4>🌍 3. 提示「支付资料限制 / 锁区」处理步骤</h4>
+              <h4>🌍 3. 如何查看或关闭付款资料（解除锁区）</h4>
               <ol class="precheck-steps">
-                <li>浏览器打开 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">Google 付款资料设置</a>（登录要兑换的账号）；</li>
-                <li>滑到页面最底部，点击 <strong>「关闭付款资料（Close payments profile）」</strong>；</li>
-                <li>验证密码、任选一个原因并确认关闭（顶部若有多个付款资料，请逐个关闭）；</li>
-                <li>完成后打开 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新一次，回到本页重新推送账号提交即可。</li>
+                <li>打开 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">Google 付款资料设置</a>（若打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">payments.google.com</a> 默认停留在「活动」页，点击顶部最右侧<strong>「设置」</strong>，位于「地址」右侧，地址栏会由 <code>/activity</code> 变为 <code>/settings</code>）；</li>
+                <li>在「设置」页第一栏「付款资料」中，可查看<strong>付款资料 ID</strong> 及当前绑定的<strong>国家/地区</strong>；</li>
+                <li>滑至页面最底部，点击<strong>「关闭付款资料（Close payments profile）」</strong>并按提示确认（顶部如有多个资料请逐个关闭）；</li>
+                <li>关闭后重新访问 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新清除原地区绑定，回到本页重新推送账号提交即可。</li>
               </ol>
+              <p class="precheck-warn">⚠️ 关闭付款资料会永久删除该资料的历史交易记录，关联自动续费订阅将在当前周期结束后停止续费，且 Google Play 余额无法跨账号转移，操作前请先确认。</p>
+              <div class="precheck-video-row">
+                <button class="btn btn-secondary btn-xs" type="button" data-open-video="unlock">🎬 观看「查看/关闭付款资料」视频演示</button>
+              </div>
+              <details class="precheck-subdetails">
+                <summary>被拦截提示「仍有有效订阅」无法关闭？展开 3 步排查 ▾</summary>
+                <ol class="precheck-steps">
+                  <li>前往 <a href="https://payments.google.com/" target="_blank" rel="noopener">payments.google.com</a> 顶部「订阅及服务」，取消所有有效/试用中的自动续费项目；</li>
+                  <li>前往 <a href="https://play.google.com/store/account/subscriptions" target="_blank" rel="noopener">Play 订阅列表</a>（或手机 Play 商店「付款和订阅」→「订阅」），确认无漏掉的循环扣费项目；</li>
+                  <li>如仍被拦截，排查 Google One、YouTube 会员、Google Ads、Google Cloud 结算账号或 AdSense 等关联付费服务并取消/解绑；</li>
+                </ol>
+              </details>
             </div>
           </div>
         </div>
@@ -330,7 +411,7 @@
           </div>
         </div>
         <div class="input-row">
-          <input id="lookup-input" class="input input-lg mono" type="text" placeholder="输入订单号或 CDK 兑换码">
+          <input id="lookup-input" name="order_lookup_query" class="input input-lg mono" type="text" placeholder="输入订单号或 CDK 兑换码" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true">
           <button id="btn-lookup" class="btn btn-primary btn-lg" type="button">立即查询 🐾</button>
         </div>
         <div id="lookup-result" class="lookup-result hidden"></div>
@@ -348,7 +429,24 @@
           </div>
         </div>
 
-        <h3 class="guide-section-title">🚀 一、四步完成全自动开通</h3>
+        <div class="guide-video-section" id="guide-video-section">
+          <div class="guide-video-head">
+            <h3 class="guide-section-title">🎬 视频操作演示（点击章节快速跳转）</h3>
+            <div class="video-tabs" role="tablist" aria-label="选择教程视频">
+              <button class="video-tab active" type="button" data-video-key="redeem" aria-selected="true">🐾 完整兑换流程（42 秒）</button>
+              <button class="video-tab" type="button" data-video-key="unlock" aria-selected="false">🌍 解除锁区 / 关闭付款资料（44 秒）</button>
+            </div>
+          </div>
+          <div class="guide-video-frame">
+            <video id="guide-video-player" class="guide-video-el" controls playsinline preload="metadata" poster="/assets/videos/tutorial-redeem-poster.jpg?v=2.11.0">
+              <source id="guide-video-src" src="/assets/videos/tutorial-redeem.mp4?v=2.11.0" type="video/mp4">
+              您的浏览器暂不支持 HTML5 视频播放。
+            </video>
+          </div>
+          <div class="video-chapters" id="guide-video-chapters"></div>
+        </div>
+
+        <h3 class="guide-section-title guide-section-gap">🚀 一、四步完成全自动开通</h3>
         <div class="guide-grid">
           <div class="guide-item">
             <div class="guide-num">01</div>
@@ -368,7 +466,7 @@
           <div class="guide-item">
             <div class="guide-num">04</div>
             <h3>自动匹配地区与卡池完成激活</h3>
-            <p>提交后后台自动调度地区与支付卡，通常 20–90 秒内完成激活。若遇异常失败，CDK 将自动退回，可直接在订单卡片点击「使用原 CDK 重新兑换」重试。</p>
+            <p>提交后后台自动调度地区与支付卡，通常 20–90 秒内完成激活并自动关闭自动续费。若遇异常失败，未扣款订单 CDK 将自动退回，可直接在订单卡片点击「使用原 CDK 重新兑换」重试。</p>
           </div>
         </div>
 
@@ -383,12 +481,30 @@
             <p>现已全面支持<strong>页面实时交互 3DS 验证</strong>！触发 3DS 时订单会暂停并自动在进度页展示银行验证画面，您可以点击「点击验证」、输入短信/邮箱 OTP 验证码、直接点击画面控件，或在手机银行 App 确认后点「继续」，验证通过后系统自动完成订阅开通。</p>
           </div>
           <div class="faq-item">
-            <h4>Q3：提示「账号锁区 / 付款资料限制」怎么解决？</h4>
-            <p>若账号支付资料锁定在其他国家，订单会先在扣款前暂停并回显锁定地区，等待确认按锁定地区继续或取消订单。如需解除锁区，请前往 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">付款资料设置</a> 滑到最底部点击「关闭付款资料」（若有多个需逐个关闭），再访问 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 刷新后重新推送账号。</p>
+            <h4>Q3：提示「账号锁区 / 付款资料限制」，如何查看或关闭付款资料？</h4>
+            <p>账号锁区时订单会在扣款前暂停并回显锁定地区。如需解除锁区：① 打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">Google 付款中心</a>，若默认停留在「活动（<code>/activity</code>）」页，点击顶部最右侧 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">设置</a>（位于「地址」右侧，地址栏变为 <code>/settings</code>）；② 第一栏「付款资料」即可查看<strong>付款资料 ID</strong> 与当前绑定的<strong>国家/地区</strong>；③ 滑至最底部点击「关闭付款资料」并确认（有多个需逐个关闭），完成后刷新 <a href="https://play.google.com/" target="_blank" rel="noopener">play.google.com</a> 即可清除地区绑定（注意：关闭会永久删除该资料历史交易记录并停止关联自动续费，若遇拦截请看 Q7）。</p>
           </div>
           <div class="faq-item">
-            <h4>Q4：提示「未检测到插件」或插件报错「SESSION_EXPIRED」？</h4>
-            <p>① 确保使用的是最新版 <code>Hajimi</code> 扩展（若在无痕窗口使用，需先在扩展详情中开启「在无痕模式下启用」）；② 若页面停留超过 15–30 分钟或刚重试过，会话位会过期失效，直接刷新本页（系统会自动清理旧地址参数），重新验证 CDK 进入第 2 步后再点击推送即可。</p>
+            <h4>Q4：提示「未检测到插件」或会话过期「SESSION_EXPIRED」？</h4>
+            <p>① 确保使用的是最新版 <code>Hajimi</code> 扩展（无痕窗口需先开启「在无痕模式下启用」）；② 每个专属会话位有效期 <strong>30 分钟</strong>且一单一用，超时可在第 2 步直接点击「重新申请会话位」或刷新页面重新进入。</p>
+          </div>
+          <div class="faq-item">
+            <h4>Q5：遇到「Google Play 二次验密 / 2FA」怎么办？</h4>
+            <p>若结账时触发 Google Play 二次验证，可先在当前浏览器完成安全确认再重推登录态；或在第 2 步展开「可选：Google Play 结账二次验证」，填入密码或 Base32 / <code>otpauth://</code> 2FA 密钥（仅内存一次性使用、用完即毁不落盘）。</p>
+          </div>
+          <div class="faq-item">
+            <h4>Q6：提示「扣款待确认（请核对订阅）」或 Google Pay 显示「待处理」？</h4>
+            <p>Google Pay「活动」中显示的「待处理（Pending）」仅为银行预授权，不代表已开通成功。请以 <a href="https://one.google.com/" target="_blank" rel="noopener">one.google.com</a> 或「订阅及服务」页面为准；若未开通请联系客服核对。</p>
+          </div>
+          <div class="faq-item faq-item-wide">
+            <h4>Q7：点击「关闭付款资料」被拦截，提示仍有有效订阅或服务怎么办？</h4>
+            <p>Google 付款资料是所有关联账单与订阅的中心节点，只要名下还有有效/自动续费中的订阅、免费试用或关联付费服务，系统就会拦截关闭操作。请按以下 3 步逐一排查：</p>
+            <ol class="faq-steps">
+              <li><strong>在「订阅及服务」中取消活跃订阅</strong>：打开 <a href="https://payments.google.com/" target="_blank" rel="noopener">payments.google.com</a> 顶部切换到「订阅及服务（Subscriptions and services）」，逐一检查所有状态为有效/已订阅（含免费试用）的项目并取消订阅，确认状态变为「已取消」或「将于某日到期」且不再自动续费。</li>
+              <li><strong>检查 Google Play 订阅列表</strong>：部分应用内订阅需在 Play 侧取消。打开 <a href="https://play.google.com/store/account/subscriptions" target="_blank" rel="noopener">play.google.com/store/account/subscriptions</a>（或手机 Play 商店「付款和订阅」→「订阅」），确认没有标有「有效」的循环扣费项目。</li>
+              <li><strong>排查其他 Google 产品与计费服务</strong>：若前两步均无活跃订阅仍被拦截，请检查是否绑定了 Google One、YouTube 会员、Google Ads、Google Cloud 结算账号或 AdSense，前往对应控制台取消订阅或关闭/解除关联的结算账号，再返回 <a href="https://payments.google.com/gp/w/home/settings" target="_blank" rel="noopener">付款资料设置</a> 点击「关闭付款资料」。</li>
+            </ol>
+            <div class="faq-warn-note">⚠️ <strong>注意未到期权益与残留余额</strong>：取消订阅后，已支付的当前计费周期通常仍可使用至到期日且不再自动扣费；关闭付款资料前请确认没有重要账单记录需要留存，且 Google Play 余额无法在账号间转移。</div>
           </div>
         </div>
       </div>
@@ -405,6 +521,6 @@
   </footer>
 
   <div id="toast-root" class="toast-root"></div>
-  <script src="/assets/portal.js?v=2.6.0"></script>
+  <script src="/assets/portal.js?v=2.11.0"></script>
 </body>
 </html>

@@ -468,8 +468,50 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
         ]);
     }
 
+    async function listGeminiOrdersByCdk(cdkCode, limit = 30) {
+        const rows = await runQuery(
+            'SELECT * FROM gemini_orders WHERE cdk_code = ? ORDER BY id DESC LIMIT ?',
+            [String(cdkCode || '').trim(), Math.min(100, Math.max(1, Number(limit) || 30))]
+        );
+        return rows.map(mapGeminiOrder);
+    }
+
+    async function listGeminiFundingsByOrders(orderNos = []) {
+        const list = (Array.isArray(orderNos) ? orderNos : []).map(s => String(s || '').trim()).filter(Boolean);
+        if (!list.length) return [];
+        const placeholders = list.map(() => '?').join(',');
+        return runQuery(`SELECT * FROM gemini_card_fundings WHERE order_no IN (${placeholders}) ORDER BY created_at DESC`, list);
+    }
+
     async function listGeminiFundings(limit = 50) {
         return runQuery('SELECT * FROM gemini_card_fundings ORDER BY created_at DESC LIMIT ?', [Math.min(200, Math.max(1, Number(limit) || 50))]);
+    }
+
+    async function getGeminiStats() {
+        const [[ord], [cdks]] = await Promise.all([
+            runQuery(`SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(status = 'SUCCESS'), 0) AS success,
+                COALESCE(SUM(status = 'FAILED'), 0) AS failed,
+                COALESCE(SUM(status = 'CANCELLED'), 0) AS cancelled,
+                COALESCE(SUM(status IN ('PENDING', 'RUNNING')), 0) AS pending,
+                COALESCE(SUM(status = 'RUNNING' AND stage IN ('AWAITING_3DS', 'AWAITING_REGION_CONFIRM')), 0) AS awaiting_confirm
+                FROM gemini_orders`),
+            runQuery(`SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(used_at IS NOT NULL), 0) AS used
+                FROM cdk_codes WHERE is_active = 1 AND plan_type LIKE 'gemini%'`)
+        ]);
+        return {
+            total: Number(ord?.total || 0),
+            success: Number(ord?.success || 0),
+            failed: Number(ord?.failed || 0),
+            cancelled: Number(ord?.cancelled || 0),
+            pending: Number(ord?.pending || 0),
+            awaiting_confirm: Number(ord?.awaiting_confirm || 0),
+            cdk_total: Number(cdks?.total || 0),
+            cdk_used: Number(cdks?.used || 0)
+        };
     }
 
     async function releaseGeminiOrderCdk(orderNo) {
@@ -495,6 +537,8 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
         getLatestGeminiOrderByCdk,
         getActiveGeminiOrderByCdk,
         listGeminiOrders,
+        listGeminiOrdersByCdk,
+        listGeminiFundingsByOrders,
         listActiveGeminiOrders,
         updateGeminiOrder,
         updateActiveGeminiOrder,
@@ -508,6 +552,7 @@ module.exports = function createGeminiStore({ runQuery, runExecute, withTransact
         createGeminiFunding,
         updateGeminiFunding,
         listGeminiFundings,
+        getGeminiStats,
         releaseGeminiOrderCdk
     };
 };

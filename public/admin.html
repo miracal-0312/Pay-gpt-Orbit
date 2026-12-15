@@ -1,18 +1,18 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理后台 · YZWAI</title><link rel="icon" href="/favicon.svg?v=yzwai"><link rel="stylesheet" href="/style.css"><script src="/admin.js" defer></script><script src="/diagnostics.js" defer></script><script src="/gemini-admin.js" defer></script><script src="/ui.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理后台 · YZWAI</title><link rel="icon" href="/favicon.svg?v=yzwai"><link rel="stylesheet" href="/style.css?v=2.14.0"><script src="/admin.js?v=2.14.0" defer></script><script src="/diagnostics.js?v=2.14.0" defer></script><script src="/gemini-admin.js?v=2.15.0" defer></script><script src="/ui.js" defer></script></head>
 <body class="admin-page">
 <a class="skip-link" href="#mainContent">跳到主要内容</a>
 <aside class="admin-sidebar" id="adminSidebar" aria-label="管理导航">
 <a href="/" class="brand-link"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><circle cx="14" cy="14" r="5.2" fill="currentColor" opacity="0.95"/><ellipse cx="14" cy="14" rx="11.5" ry="4.4" transform="rotate(-24 14 14)" stroke="currentColor" stroke-width="1.8"/><circle cx="22.4" cy="9.6" r="1.7" fill="#7dd3fc"/></svg></span><span><span class="brand-name">YZWAI</span><span class="brand-caption">ORBIT MISSION CONTROL</span></span></a>
 <nav class="admin-tabs" id="tabs" aria-label="后台功能">
 <div class="nav-group-label" aria-hidden="true">任务调度 · OPS</div>
-<button type="button" data-tab="overview" data-description="查看充值任务、订阅结果与原订单记录。" class="active" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>订单与概览</span></button>
-<button type="button" data-tab="cdks" data-description="生成、筛选与导出卡密，跟踪出库和核销状态。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg><span>CDK 管理</span></button>
-<button type="button" data-tab="manual" data-description="上传目标账号 Session，使用 CDK 完成人工交付。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5l5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14z"/></svg><span>手动开通</span></button>
-<div class="nav-group-label" aria-hidden="true">轨道通道 · CHANNELS</div>
-<button type="button" data-tab="orbitcard" data-description="管理接单开关、默认充值地区与自动选卡配置。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16-5-5-5-11 0-16z"/></svg><span>Orbitcard 配置</span></button>
-<button type="button" data-tab="gemini" data-description="管理 Gemini 订阅上游接入、独立补款策略、前台展示与订单记录。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z"/></svg><span>Gemini 订阅</span></button>
-<button type="button" data-tab="cards" data-description="同步平台状态，查看卡片额度、开卡记录与补款流水。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="8" width="16" height="12" rx="2"/><path d="M6 8V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10M2 12h16"/></svg><span>卡片与开卡</span></button>
+<button type="button" data-tab="overview" data-description="按业务线独立查看 ChatGPT 与 Gemini AI 的统计数据、订阅订单与补款流水。" class="active" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>订单与概览</span></button>
+<button type="button" data-tab="cdks" data-description="按 ChatGPT / Gemini 业务线独立生成、筛选与导出卡密。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg><span>CDK 管理</span></button>
+<button type="button" data-tab="manual" data-description="上传 ChatGPT 目标账号 Session，使用 GPT CDK 完成人工交付。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5l5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14z"/></svg><span>GPT 手动开通</span></button>
+<div class="nav-group-label" aria-hidden="true">通道配置 · CHANNELS</div>
+<button type="button" data-tab="orbitcard" data-description="管理 ChatGPT 接单开关、默认充值地区与共享卡池开卡配置。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16-5-5-5-11 0-16z"/></svg><span>GPT · Orbitcard 配置</span></button>
+<button type="button" data-tab="gemini" data-description="管理 Gemini 订阅上游接入、独立补款策略、锁区策略与前台展示。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z"/></svg><span>Gemini · 上游配置</span></button>
+<button type="button" data-tab="cards" data-description="同步共享卡池状态，查看卡片额度、开卡记录与补款流水。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="8" width="16" height="12" rx="2"/><path d="M6 8V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10M2 12h16"/></svg><span>共享卡池与开卡</span></button>
 <div class="nav-group-label" aria-hidden="true">遥测与安全 · TELEMETRY</div>
 <button type="button" data-tab="diagnostics" data-description="集中进行接口查询、支付测试，查看订单、运行与登录日志。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4L4 8l4 4M16 12l4 4-4 4M14 4l-4 16"/></svg><span>调试与日志</span></button>
 <button type="button" data-tab="settings" data-description="管理接单设置、管理员账号、登录验证和通知。"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="currentColor"/><circle cx="15" cy="17" r="3" fill="currentColor"/></svg><span>接单与安全</span></button></nav>
@@ -22,16 +22,42 @@
 <div class="admin-workspace">
 <header class="admin-topbar"><div class="row"><button class="secondary menu-toggle" id="menuToggle" type="button" aria-label="展开导航" aria-expanded="false" aria-controls="adminSidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div><div class="eyebrow">ORBIT MISSION CONTROL / 轨道控制台</div><h1 id="viewTitle" tabindex="-1">订单与概览</h1></div></div><div class="row"><div class="admin-identity"><small>COMMANDER</small><span id="adminEmail">正在读取账号</span></div><button id="adminThemeToggle" class="secondary theme-toggle-btn" type="button" title="切换深空 / 昼光 / 跟随系统主题">深空模式</button><button id="reload" class="secondary" type="button">刷新</button><button id="logout" class="secondary topbar-exit" type="button">退出</button></div></header>
 <main class="admin-content" id="mainContent" tabindex="-1">
-<p class="page-intro" id="viewDescription">查看充值任务、订阅结果与原订单记录。</p>
+<p class="page-intro" id="viewDescription">按业务线独立查看 ChatGPT 与 Gemini AI 的统计数据、订阅订单与补款流水。</p>
 <div id="notice" class="message notice-banner" hidden><span id="noticeText" role="status" aria-live="polite" aria-atomic="true"></span><button id="closeNotice" class="notice-close" type="button" aria-label="关闭提示" title="关闭提示"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
 <div class="panel unlock-panel" id="secondFactorBar"><div class="unlock-info"><div class="row unlock-heading"><h2>二级验证</h2><span id="unlockBadge" class="pill unlock-badge is-locked">未解锁</span></div><p class="muted">CDK 管理、手动开通、Orbitcard/Telegram/安全配置、支付链路调试和卡片操作时使用。</p></div><form id="unlockForm" class="unlock-form"><label>二级密码<input id="secondaryPassword" type="password" autocomplete="current-password" required></label><button type="submit">验证</button><button id="lockSecondary" type="button" class="secondary" hidden>立即锁定</button><small id="unlockState" role="status" aria-live="polite">尚未验证</small></form></div>
 <section id="overview" class="view">
-<div class="metrics"><div class="panel metric-total"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></span><small>充值任务</small><div id="total" class="metric">—</div><span class="metric-detail">Orbitcard 任务总数</span></div><div class="panel metric-success"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span><small>成功 / 人工交付</small><div id="success" class="metric">—</div><span class="metric-detail">平台确认成功或人工交付完成</span></div><div class="panel metric-failed"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/></svg></span><small>失败 / 拒绝</small><div id="failed" class="metric">—</div><span class="metric-detail">含人工失败结案</span></div><div class="panel metric-pending"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><small>处理中 / 待确认</small><div id="pending" class="metric">—</div><span class="metric-detail">不含已人工关闭的业务订单</span></div></div>
-<div class="panel"><div class="row between"><h2>任务与订单</h2><small>最近 200 条 · 充值记录保留用于核对</small></div><div class="table-wrap"><table><thead><tr><th>时间 / 卡密</th><th>账号 / 订单</th><th>业务状态</th><th>平台服务费</th><th>支付金额快照</th><th>操作</th></tr></thead><tbody id="tasks"><tr><td colspan="6">打开此页面后读取记录</td></tr></tbody></table></div></div>
+<div class="channel-switcher" id="overviewChannelTabs" role="tablist" aria-label="切换业务线数据">
+<button type="button" class="channel-tab active" data-overview-channel="gpt" role="tab" aria-selected="true"><span>ChatGPT (GPT) 订单</span><span id="gptOrderBadge" class="channel-badge">0</span></button>
+<button type="button" class="channel-tab" data-overview-channel="gemini" role="tab" aria-selected="false"><span>Gemini AI 订单</span><span id="geminiOrderBadge" class="channel-badge">0</span></button>
+</div>
+<div id="overview-gpt" data-overview-panel="gpt">
+<div class="metrics"><div class="panel metric-total"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></span><small>ChatGPT 充值任务</small><div id="total" class="metric">—</div><span class="metric-detail">Orbitcard GPT 任务总数</span></div><div class="panel metric-success"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span><small>成功 / 人工交付</small><div id="success" class="metric">—</div><span class="metric-detail">平台确认成功或人工交付完成</span></div><div class="panel metric-failed"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/></svg></span><small>失败 / 拒绝</small><div id="failed" class="metric">—</div><span class="metric-detail">含人工失败结案</span></div><div class="panel metric-pending"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><small>处理中 / 待确认</small><div id="pending" class="metric">—</div><span class="metric-detail">不含已人工关闭的业务订单</span></div></div>
+<div class="panel"><div class="row between"><h2>ChatGPT 任务与订单</h2><small>最近 200 条 · 仅包含 ChatGPT (Orbitcard) 订单</small></div><div class="table-wrap"><table><thead><tr><th>时间 / 卡密</th><th>账号 / 订单</th><th>业务状态</th><th>平台服务费</th><th>支付金额快照</th><th>操作</th></tr></thead><tbody id="tasks"><tr><td colspan="6">打开此页面后读取记录</td></tr></tbody></table></div></div>
+</div>
+<div id="overview-gemini" data-overview-panel="gemini" hidden>
+<div class="metrics"><div class="panel metric-total"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z"/></svg></span><small>Gemini 订阅订单</small><div id="gemTotal" class="metric">—</div><span class="metric-detail">gemini.yzwai.cc 独立订单总数</span></div><div class="panel metric-success"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span><small>开通成功</small><div id="gemSuccess" class="metric">—</div><span class="metric-detail">已激活并自动关闭自动续费</span></div><div class="panel metric-failed"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/></svg></span><small>失败 / 已取消</small><div id="gemFailed" class="metric">—</div><span class="metric-detail">未扣款失败自动退回 CDK</span></div><div class="panel metric-pending"><span class="metric-icon"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><small>处理中 / 待确认</small><div id="gemPending" class="metric">—</div><span class="metric-detail">含 3DS 验证与锁区待审核订单</span></div></div>
+<div class="panel"><div class="row between"><div><h2>Gemini AI 订阅订单</h2><p class="muted">显示最近 100 笔 Gemini 兑换订单、共享卡片分配、锁区确认、3DS 交互与自动换卡重试状态（与 ChatGPT 订单完全分离；执行取消/退码/3DS/锁区审批需先完成二级验证）。</p></div><div class="row"><select id="geminiOrderStatusFilter" aria-label="按订单状态筛选"><option value="">全部状态</option><option value="PENDING">排队中</option><option value="RUNNING">开通中 / 待确认</option><option value="SUCCESS">成功</option><option value="FAILED">失败</option><option value="CANCELLED">已取消</option></select><input id="geminiOrderSearch" type="search" placeholder="搜索订单号 / CDK / 邮箱" aria-label="搜索 Gemini 订单"><button id="refreshGeminiOrders" type="button" class="secondary">刷新订单</button><button type="button" class="secondary" data-jump-tab="gemini">Gemini 配置</button></div></div>
+<div class="table-wrap"><table><thead><tr><th>时间 / 订单号</th><th>CDK / 套餐 / 地区</th><th>Google 账号 / 共享卡</th><th>状态 / 阶段</th><th>操作</th></tr></thead><tbody id="geminiOrderRows"><tr><td colspan="5">加载中…</td></tr></tbody></table></div>
+</div>
+<div class="panel"><h2>Gemini 独立补款流水</h2><p class="muted">仅记录 Gemini 触发的差额/定额补款，与 ChatGPT 补款流水完全分离。</p>
+<div class="table-wrap"><table><thead><tr><th>时间 / 订单号</th><th>卡 ID / 模式 / 补款 USD</th><th>状态 / 平台订单</th><th>余额快照</th></tr></thead><tbody id="geminiFundingRows"><tr><td colspan="4">加载中…</td></tr></tbody></table></div>
+</div>
+</div>
 </section>
 <section id="cdks" class="view" hidden>
-<div class="panel"><h2>生成与导入卡密</h2><div class="grid cdk-create-grid"><form id="generateForm" class="stack"><h3>批量生成</h3><label>套餐<select id="planType" required><option value="">请先读取卡台套餐</option></select></label><label>数量<input id="cdkCount" type="number" value="10" min="1" max="100" required></label><button>生成卡密</button></form><form id="importForm" class="stack"><h3>导入现有卡密</h3><label>导入卡密（使用“批量生成”所选套餐）<textarea id="cdkImport" placeholder="每行一个卡密，最多 1000 个" required></textarea></label><button class="secondary">导入</button></form></div></div>
-<div class="panel"><div class="row between"><div><h2>卡密列表</h2><p id="cdkListSummary" class="muted" role="status">选择套餐后加载列表。</p></div><div class="cdk-list-actions"><button id="loadCdks" type="button" class="secondary">加载列表</button></div></div><div id="cdkFilters" class="cdk-filters" role="group" aria-label="按套餐筛选卡密"><button type="button" data-cdk-plan="" class="active" aria-pressed="true">全部</button></div><div class="cdk-export-config stack">
+<div class="channel-switcher" id="cdkChannelTabs" role="tablist" aria-label="切换 CDK 业务线">
+<button type="button" class="channel-tab active" data-cdk-channel="gpt" role="tab" aria-selected="true"><span>ChatGPT (GPT) 卡密</span><span id="gptCdkBadge" class="channel-badge">GPT</span></button>
+<button type="button" class="channel-tab" data-cdk-channel="gemini" role="tab" aria-selected="false"><span>Gemini AI 卡密</span><span id="geminiCdkBadge" class="channel-badge">Gemini</span></button>
+</div>
+<div class="panel"><div class="row between"><h2 id="cdkCreateTitle">生成与导入 ChatGPT 卡密</h2><span id="cdkChannelTag" class="pill running">当前业务线：ChatGPT (GPT)</span></div><div class="grid cdk-create-grid"><form id="generateForm" class="stack"><h3>批量生成</h3><label>套餐<select id="planType" required><option value="">请先读取卡台套餐</option></select></label><label>数量<input id="cdkCount" type="number" value="10" min="1" max="100" required></label><button>生成卡密</button></form><form id="importForm" class="stack"><h3>导入现有卡密</h3><label>导入卡密（使用“批量生成”所选套餐）<textarea id="cdkImport" placeholder="每行一个卡密，最多 1000 个" required></textarea></label><button class="secondary">导入</button></form></div></div>
+<div class="panel"><div class="row between"><div><h2 id="cdkListTitle">ChatGPT 卡密列表</h2><p id="cdkListSummary" class="muted" role="status">选择套餐后加载列表。</p></div><div class="cdk-list-actions"><input id="cdkSearchInput" type="search" placeholder="筛选卡密 / 订单号 / 邮箱" aria-label="筛选当前卡密列表"><button id="loadCdks" type="button" class="secondary">加载列表</button></div></div>
+<div id="geminiCdkTrackerBar" class="gem-cdk-tracker-bar" hidden>
+<div class="gem-cdk-stat"><span>当前列表卡密</span><strong id="gemCdkStatTotal">0</strong></div>
+<div class="gem-cdk-stat"><span>未使用 / 退回可重用</span><strong id="gemCdkStatUnused">0</strong><small id="gemCdkStatRefunded">含退回 0</small></div>
+<div class="gem-cdk-stat"><span>占用中 / 失败锁定</span><strong id="gemCdkStatProcessing">0</strong><small id="gemCdkStatCapped">含锁定 0</small></div>
+<div class="gem-cdk-stat"><span>已核销激活</span><strong id="gemCdkStatRedeemed">0</strong><small id="gemCdkStatShipped">已出库 0</small></div>
+</div>
+<div id="cdkFilters" class="cdk-filters" role="group" aria-label="按套餐筛选卡密"><button type="button" data-cdk-plan="" class="active" aria-pressed="true">全部</button></div><div class="cdk-export-config stack">
 <div class="grid"><label>使用状态<select id="cdkStatusFilter"><option value="unused">未使用</option><option value="">全部状态</option><option value="processing">占用中</option><option value="redeemed">已核销</option></select></label><label>出库状态<select id="cdkShippedFilter"><option value="false">未出库</option><option value="true">已出库</option><option value="">全部出库状态</option></select></label><label>导出数量<input id="cdkExportQuantity" type="number" min="1" max="100000" step="1" placeholder="留空导出全部匹配卡密"></label><label>导出格式<select id="cdkExportFormat"><option value="secret">商城导入 CSV（secret 单列）</option><option value="detail">管理明细 CSV</option></select></label></div>
 <div class="row between"><label class="check"><input id="cdkMarkShipped" type="checkbox" checked>导出后标记为已出库</label><button id="exportCdks" type="button" disabled>按配置导出 CSV</button></div>
 <small>导出沿用上方套餐、使用状态与出库状态，按最新创建顺序选取；数量留空表示全部，不受列表 2000 条上限影响。商城导入格式可用于 dujiao-next；管理明细包含套餐、状态、出库和创建时间。匹配不足时导出全部匹配卡密。</small>
@@ -99,7 +125,7 @@
 </form></div>
 </section>
 <section id="gemini" class="view" hidden>
-<div class="panel"><div class="row between"><div><h2>Gemini 订阅接入与独立补款策略</h2><p class="muted">与 ChatGPT 共享 Orbitcard 卡池与「每卡累计 3 次成功支付上限」，但采用完全独立的 Gemini 补款策略与套餐金额配置。保存配置与测试上游需先完成二级验证。</p></div><span id="geminiStatusPill" class="pill">读取中</span></div>
+<div class="panel"><div class="row between"><div><h2>Gemini 订阅接入与独立补款策略</h2><p class="muted">与 ChatGPT 共享 Orbitcard 卡池与「每卡累计 3 次成功支付上限」，但采用完全独立的 Gemini 补款策略与套餐金额配置。保存配置与测试上游需先完成二级验证。</p></div><div class="row"><button type="button" class="secondary" data-jump-gemini-orders="1">查看 Gemini 订单与补款流水 →</button><span id="geminiStatusPill" class="pill">读取中</span></div></div>
 <form id="geminiConfigForm" class="admin-config-form">
 <div class="config-section"><h3>1. 上游主站协议（/api/v1/*）</h3>
 <div class="config-grid">
@@ -125,6 +151,8 @@
 <label class="check"><input id="geminiAutoRetry" type="checkbox">卡片相关失败时自动停用原卡并换卡重试 1 次</label>
 <label class="check"><input id="geminiAutoRefund" type="checkbox">最终失败时自动退回 CDK（保持未使用状态）</label>
 </div>
+<div class="row between"><div><strong>上游套餐目录与本地映射（`/api/v1/plans`）</strong><br><small id="geminiPlansSyncState" class="muted">等待读取套餐目录…</small></div><button id="syncGeminiPlans" type="button" class="secondary">从上游同步最新套餐</button></div>
+<div class="table-wrap"><table><thead><tr><th>本地套餐</th><th>上游 ID / Product ID</th><th>存储 / 计费周期</th><th>上游参考地区与价格</th><th>本地补款目标</th></tr></thead><tbody id="geminiPlanCatalogRows"><tr><td colspan="5">加载中…</td></tr></tbody></table></div>
 </div>
 <div class="config-section"><h3>3. 出口代理、锁区确认策略与支持地区</h3>
 <div class="config-grid">
@@ -151,16 +179,15 @@
 <label>维护提示文案<input id="geminiMaintenanceMsg" type="text" maxlength="240"></label>
 </div>
 </div>
-<div class="config-footer"><span class="muted">Gemini CDK 请在「CDK 管理」中选择 Gemini 套餐批量生成或导出。</span><button type="submit">保存 Gemini 配置</button></div>
+<div class="config-footer"><span class="muted">Gemini CDK 请在「CDK 管理 → Gemini AI 卡密」中独立生成或导出；订单与补款记录在「订单与概览 → Gemini AI 订单」查看。</span><button type="submit">保存 Gemini 配置</button></div>
 </form></div>
-<div class="panel"><div class="row between"><div><h2>Gemini 订阅订单</h2><p class="muted">显示最近 100 笔 Gemini 兑换订单、共享卡片分配与自动换卡重试状态。</p></div><div class="row"><button id="refreshGeminiOrders" type="button" class="secondary">刷新订单</button></div></div>
-<div class="table-wrap"><table><thead><tr><th>时间 / 订单号</th><th>CDK / 套餐 / 地区</th><th>Google 账号 / 共享卡</th><th>状态 / 阶段</th><th>操作</th></tr></thead><tbody id="geminiOrderRows"><tr><td colspan="5">打开本页后读取记录</td></tr></tbody></table></div>
-</div>
-<div class="panel"><h2>Gemini 独立补款流水</h2><p class="muted">仅记录 Gemini 触发的差额/定额补款，与 ChatGPT 补款流水完全分离。</p>
-<div class="table-wrap"><table><thead><tr><th>时间 / 订单号</th><th>卡 ID / 模式 / 补款 USD</th><th>状态 / 平台订单</th><th>余额快照</th></tr></thead><tbody id="geminiFundingRows"><tr><td colspan="4">打开本页后读取记录</td></tr></tbody></table></div>
-</div>
 </section>
 <section id="diagnostics" class="view" hidden>
+<div class="lineage-map" aria-label="后台数据链路关系">
+<div class="lineage-node lineage-gpt"><strong>ChatGPT (GPT) 数据链路</strong><span>GPT 卡密 → <code>task_logs</code> / 管理员订单 → 共享卡池 &amp; Orbitcard 补款 → <code>task-*.jsonl</code></span></div>
+<div class="lineage-node lineage-gemini"><strong>Gemini AI 数据链路</strong><span>Gemini 卡密 → <code>gemini_orders</code> → 共享卡池 &amp; Gemini 独立补款 → <code>orders.logs</code> + <code>gem-*.jsonl</code></span></div>
+<div class="lineage-node lineage-shared"><strong>共享与审计层</strong><span>共享卡池（每卡 3 次成功上限）· 运行日志按来源分流 · 登录审计</span></div>
+</div>
 <nav class="diagnostic-tabs" id="diagnosticTabs" aria-label="调试与日志分类">
 <button type="button" class="secondary" data-diagnostic-tab="api" aria-controls="diagnostic-api" aria-pressed="true">接口查询</button>
 <button type="button" class="secondary" data-diagnostic-tab="payment" aria-controls="diagnostic-payment" aria-pressed="false">支付预检与测试</button>
@@ -168,11 +195,17 @@
 <button type="button" class="secondary" data-diagnostic-tab="runtime" aria-controls="diagnostic-runtime" aria-pressed="false">运行日志</button>
 <button type="button" class="secondary" data-diagnostic-tab="login" aria-controls="diagnostic-login" aria-pressed="false">登录记录</button>
 </nav>
-<div id="diagnostic-api" data-diagnostic-panel="api"><div class="panel"><div class="row between"><h2>全部接口测试</h2><button id="testAllApi" type="button">一键全部测试</button></div><p class="muted">9 个查询接口使用已保存配置进行真实只读测试（地区覆盖各 GPT 套餐），4 个写接口仅在本地模拟、不向平台发送；模拟通过不代表真实可支付。逐项执行全部 13 个接口，失败后继续后续检查，缺少必要记录时显示跳过。</p><p id="apiInterfaceTarget" class="muted">全部查询使用已保存配置；修改根域名后请先保存。</p><p id="apiTestSummary" class="diagnostic-output" role="status" aria-live="polite">尚未运行。点击“一键全部测试”读取完整接口清单。</p><div class="table-wrap api-interface-results"><table><thead><tr><th>接口</th><th>测试方式</th><th>结果 / 耗时</th><th>说明与安全摘要</th></tr></thead><tbody id="apiInterfaceRows"><tr><td colspan="4">运行后显示每个接口的查询或模拟结果。</td></tr></tbody></table></div>
+<div id="diagnostic-api" data-diagnostic-panel="api"><div class="panel"><div class="row between"><div><h2>ChatGPT · Orbitcard 全部接口测试</h2><span class="pill running">GPT 通道 · 13 项</span></div><button id="testAllApi" type="button">一键全部测试</button></div><p class="muted">9 个查询接口使用已保存配置进行真实只读测试（地区覆盖各 GPT 套餐），4 个写接口仅在本地模拟、不向平台发送；模拟通过不代表真实可支付。逐项执行全部 13 个接口，失败后继续后续检查，缺少必要记录时显示跳过。</p><p id="apiInterfaceTarget" class="muted">全部查询使用已保存配置；修改根域名后请先保存。</p><p id="apiTestSummary" class="diagnostic-output" role="status" aria-live="polite">尚未运行。点击“一键全部测试”读取完整接口清单。</p><div class="table-wrap api-interface-results"><table><thead><tr><th>接口</th><th>测试方式</th><th>结果 / 耗时</th><th>说明与安全摘要</th></tr></thead><tbody id="apiInterfaceRows"><tr><td colspan="4">运行后显示每个接口的查询或模拟结果。</td></tr></tbody></table></div>
 <div class="diagnostic-log-panel"><div class="row between"><h3>调试请求日志</h3><button id="clearDiagnosticLog" type="button" class="secondary">清空本页日志</button></div><p class="muted">仅显示接口路径、响应状态、耗时和安全错误摘要；不显示 API 密钥、Session 或卡片敏感资料。</p><pre id="diagnosticLog" role="log" aria-live="polite">尚无调试记录。</pre></div></div>
+<div class="panel"><div class="row between"><div><h2>Gemini AI · 上游 `/api/v1/*` 只读体检</h2><span class="pill pending">Gemini 通道 · 6 项只读</span></div><button id="testGeminiInterfaces" type="button" class="secondary">一键体检 Gemini 接口</button></div><p class="muted">使用已保存的 Gemini 上游配置执行 6 项真实只读接口探测（存活探针、账号与剩余次数、6 个 AI 套餐、最近上游订单、扩展与门户版本），不创建任何会话或订单。</p><p id="geminiInterfaceSummary" class="diagnostic-output" role="status" aria-live="polite">尚未运行。点击“一键体检 Gemini 接口”开始只读检查。</p><div class="table-wrap api-interface-results"><table><thead><tr><th>接口</th><th>测试方式</th><th>结果 / 耗时</th><th>说明与安全摘要</th></tr></thead><tbody id="geminiInterfaceRows"><tr><td colspan="4">运行后显示 Gemini 上游各接口的只读探测结果。</td></tr></tbody></table></div></div>
 <div class="panel"><h2>Telegram 通知测试</h2><p class="muted">使用“接单与安全”中已保存的通知配置，向配置的接收方发送一条测试通知。</p><button id="testTelegram" class="secondary" type="button">发送 Telegram 测试通知</button><div id="telegramTestResult" class="diagnostic-output" role="status">尚未测试。</div></div>
 </div>
-<div id="diagnostic-payment" data-diagnostic-panel="payment" hidden><div class="panel payment-debug-panel"><div class="row between"><div><h2>支付预检与测试</h2><p class="muted">预检读取实时卡台数据，在本地模拟开卡、补款、订阅和结算。真实扣款请使用下方独立入口。需先完成二级验证。</p></div><span class="pill">全量 GPT 套餐</span></div>
+<div id="diagnostic-payment" data-diagnostic-panel="payment" hidden>
+<div class="panel"><div class="row between"><div><h2>Gemini AI 通道就绪预检</h2><p class="muted">100% 只读检查（不占卡、不补款、不建单）：核验 Gemini 上游次数、6 套餐配置、共享卡池可用快照、启用地区与锁区策略。</p></div><div class="row"><span class="pill pending">Gemini · 只读</span><button id="runGeminiPreflight" type="button" class="secondary">运行 Gemini 只读预检</button></div></div>
+<p id="geminiPreflightSummary" class="diagnostic-output" role="status" aria-live="polite">尚未运行 Gemini 通道就绪预检。</p>
+<ol id="geminiPreflightSteps" class="debug-steps" aria-live="polite"><li>点击右上角「运行 Gemini 只读预检」核查通道状态。</li></ol>
+</div>
+<div class="panel payment-debug-panel"><div class="row between"><div><h2>ChatGPT (Orbitcard) 支付预检与测试</h2><p class="muted">预检读取实时卡台数据，在本地模拟开卡、补款、订阅和结算。真实扣款请使用下方独立入口。需先完成二级验证。</p></div><span class="pill running">全量 GPT 套餐</span></div>
 <div class="stack">
 <div class="row"><button id="diagLoadPlans" type="button" class="secondary" data-diag-stage="plans">读取可选套餐</button><small>地区使用配置页该套餐已保存的默认地区；支付卡由正式支付规则自动选择。</small></div>
 <label>调试套餐<select id="diagPlan"><option value="">请先读取可选套餐</option></select></label>
@@ -188,11 +221,12 @@
 </div>
 <div id="diagnostic-trace" data-diagnostic-panel="trace" hidden>
 <div class="panel trace-panel" id="persistentTracePanel">
-<div class="row between trace-panel-head"><div><h2>全链路持久化日志</h2><p class="muted">按预检编号或任务日志编号读取 Session 校验、套餐与地区核验、选卡与换卡原因、补款、订阅提交及原单结果（历史开卡记录也可查询）。日志不包含 Session 内容、密钥、完整卡号或 CVV。</p></div><div class="row trace-head-actions"><button id="diagTraceViewToggle" type="button" class="secondary" aria-pressed="false">切换纯文本视图</button></div></div>
+<div class="row between trace-panel-head"><div><h2>全链路持久化日志（GPT &amp; Gemini 统一追踪）</h2><p class="muted">自动识别业务线编号：输入 <code>debug-…</code> / <code>manual-…</code> / GPT 任务编号 读取 ChatGPT 磁盘审计日志；输入 <code>GM2026…</code> / <code>gem-GM…</code> 自动合并 Gemini 订单日志、独立补款记录与共享卡池选卡日志。</p></div><div class="row trace-head-actions"><button id="diagTraceViewToggle" type="button" class="secondary" aria-pressed="false">切换纯文本视图</button></div></div>
 <div class="trace-query-toolbar">
-<div class="debug-log-controls"><label>预检编号 / 任务日志编号<input id="diagTraceId" autocomplete="off" maxlength="80" placeholder="debug-…、manual-…，或订单列表中的任务日志编号"></label><button id="diagReadLogs" type="button">读取持久化日志</button><button id="diagMoreLogs" type="button" class="secondary">读取后续记录</button><button id="diagDownload" type="button" class="secondary">下载完整日志</button><label class="check"><input id="diagAutoLogs" type="checkbox" checked>自动跟踪</label></div>
+<div class="debug-log-controls"><label>预检 / GPT 任务 / Gemini 订单编号<input id="diagTraceId" autocomplete="off" maxlength="80" placeholder="debug-…、manual-…、GPT 任务编号，或 Gemini 订单号 GM2026…"></label><button id="diagReadLogs" type="button">读取持久化日志</button><button id="diagMoreLogs" type="button" class="secondary">读取后续记录</button><button id="diagDownload" type="button" class="secondary">下载完整日志</button><label class="check"><input id="diagAutoLogs" type="checkbox" checked>自动跟踪</label></div>
 <div class="trace-recent-bar" id="diagRecentBar" hidden><span class="trace-recent-label">最近查看</span><div class="trace-recent-chips" id="diagRecentChips" role="list"></div><button id="diagClearRecent" type="button" class="secondary trace-chip-clear">清空</button></div>
 </div>
+<div id="diagGeminiTraceMeta" class="gem-trace-meta" hidden></div>
 <div class="trace-filter-bar" id="diagTraceFilters">
 <div class="trace-filter-chips" role="group" aria-label="按级别或阶段筛选日志">
 <button type="button" class="secondary active" data-trace-filter="all" aria-pressed="true">全部</button>
@@ -218,7 +252,7 @@
 <div class="panel admin-orders-section" id="adminOrdersSection">
 <div class="orders-filter-bar">
 <div class="row between">
-<div class="row"><h2>管理员订单</h2><span id="manualOrdersCount" class="pill">0 条</span></div>
+<div class="row"><h2>ChatGPT 管理员订单</h2><span id="manualOrdersCount" class="pill">0 条</span></div>
 <div class="row orders-filter-controls">
 <select id="manualOrderModeFilter" aria-label="按订单模式筛选"><option value="">全部模式</option><option value="fulfillment">人工交付</option><option value="test">测试开通</option></select>
 <select id="manualOrderStateFilter" aria-label="按业务状态筛选"><option value="">全部状态</option><option value="active">处理中 / 待确认</option><option value="success">成功 / 已交付</option><option value="failed">失败 / 售后锁定</option><option value="closed">已结案</option></select>
@@ -228,17 +262,38 @@
 </div>
 <div class="table-wrap orders-responsive-wrap"><table class="orders-responsive-table"><thead><tr><th>时间 / 目标账号</th><th>模式 / 套餐 / 卡片 / CDK</th><th>原订单号</th><th>业务状态</th><th>操作</th></tr></thead><tbody id="manualOrderRows"><tr><td colspan="5">打开此页面后读取记录</td></tr></tbody></table></div>
 </div>
+<div class="panel">
+<div class="row between">
+<div class="row"><h2>最近 Gemini 订单链路快选</h2><span id="diagGeminiOrdersCount" class="pill pending">0 条</span></div>
+<button id="refreshDiagGeminiOrders" type="button" class="secondary">刷新 Gemini 链路</button>
 </div>
-<div id="diagnostic-runtime" data-diagnostic-panel="runtime" hidden><div class="panel"><div class="row between"><h2>运行日志</h2><div class="row"><button id="loadLogs" class="secondary">刷新日志</button><button id="clearLogs" class="secondary">清空显示缓存</button></div></div><p class="muted">磁盘日志按天保存，保留最近 15 天。逐笔订单日志可切换“订单链路”查询或下载。</p><pre id="runtimeLogs"></pre></div></div>
-<div id="diagnostic-login" data-diagnostic-panel="login" hidden><div class="panel"><div class="row between"><h2>管理员登录记录</h2><button id="loadLoginLogs" class="secondary">刷新</button></div><pre id="loginLogs" class="login-records">点击“刷新”读取记录。</pre></div></div>
+<div class="table-wrap"><table><thead><tr><th>时间 / 订单号</th><th>CDK / 套餐 / 地区</th><th>账号 / 共享卡</th><th>状态 / 阶段</th><th>操作</th></tr></thead><tbody id="diagGeminiOrderRows"><tr><td colspan="5">打开此页面后读取记录</td></tr></tbody></table></div>
+</div>
+</div>
+<div id="diagnostic-runtime" data-diagnostic-panel="runtime" hidden><div class="panel"><div class="row between"><div><h2>运行日志</h2><p class="muted">磁盘日志按天保存，保留最近 15 天。支持按业务来源与关键词分流查看；逐笔订单完整链路请切换“订单链路”。</p></div><div class="row"><button id="loadLogs" class="secondary">刷新日志</button><button id="clearLogs" class="secondary">清空显示缓存</button></div></div>
+<div class="trace-filter-bar" id="runtimeLogFilters">
+<div class="trace-filter-chips" role="group" aria-label="按日志来源业务线筛选">
+<button type="button" class="secondary active" data-runtime-source="all" aria-pressed="true">全部来源</button>
+<button type="button" class="secondary" data-runtime-source="gpt" aria-pressed="false">ChatGPT (Orbitcard)</button>
+<button type="button" class="secondary" data-runtime-source="gemini" aria-pressed="false">Gemini AI</button>
+<button type="button" class="secondary" data-runtime-source="admin" aria-pressed="false">管理操作</button>
+<button type="button" class="secondary" data-runtime-source="system" aria-pressed="false">系统与通知</button>
+</div>
+<div class="trace-filter-right">
+<input id="runtimeLogSearch" type="search" class="trace-search-input" placeholder="过滤任务号、事件或关键词…" aria-label="过滤运行日志" autocomplete="off">
+<span id="runtimeLogStats" class="muted"></span>
+</div>
+</div>
+<pre id="runtimeLogs"></pre></div></div>
+<div id="diagnostic-login" data-diagnostic-panel="login" hidden><div class="panel"><div class="row between"><div><h2>管理员登录记录</h2><p id="loginLogSummary" class="muted">点击“刷新”读取最近 100 条管理员登录审计。</p></div><button id="loadLoginLogs" class="secondary">刷新</button></div><pre id="loginLogs" class="login-records">点击“刷新”读取记录。</pre></div></div>
 </section>
 <section id="cards" class="view" hidden>
 <p id="cardSyncState" class="muted" role="status">当前显示本地快照。同步卡片可刷新状态和余额，成功次数来自本地已结算记录。</p>
-<div class="panel"><h2>平台卡片</h2><div class="row"><button id="syncCards" class="secondary">同步卡片</button><button id="loadCards" class="secondary">刷新本地记录</button></div><p class="muted">只读取卡片 ID、尾号、状态和余额，不获取完整卡号或 CVV。订阅出现明确的卡片错误后持久化停用。成功会员订单次数按原订单号去重，每张卡最多 3 次，第三次成功后将旧卡标记为不可用。实际支付预选无合格现有卡时，才按需补开一张。管理员可填写原因后人工停用或恢复未满额的卡片，操作需要二级验证并记录日志。渠道与 BIN 在 <a href="#orbitcard">Orbitcard 配置</a> 中多选。</p><div class="table-wrap"><table class="card-table"><thead><tr><th>卡片</th><th>状态 / 余额</th><th>成功会员订单次数</th><th>任务占用</th><th>使用状态 / 对账</th></tr></thead><tbody id="cardRows"><tr><td colspan="5">打开此页面后读取记录</td></tr></tbody></table></div></div>
+<div class="panel"><h2>平台卡片</h2><div class="row between"><div class="row"><button id="syncCards" class="secondary">同步卡片</button><button id="loadCards" class="secondary">刷新本地记录</button></div><label class="check"><input id="showExhaustedCards" type="checkbox"><span id="showExhaustedCardsLabel">显示已满 3 次上限的停用卡</span></label></div><p class="muted">只读取卡片 ID、尾号、状态和余额，不获取完整卡号或 CVV。订阅出现明确的卡片错误后持久化停用。成功会员订单次数按原订单号去重，每张卡最多 3 次，第三次成功后将旧卡标记为不可用。实际支付预选无合格现有卡时，才按需补开一张。管理员可填写原因后人工停用或恢复未满额的卡片，操作需要二级验证并记录日志。渠道与 BIN 在 <a href="#orbitcard">Orbitcard 配置</a> 中多选。</p><div class="table-wrap"><table class="card-table"><thead><tr><th>卡片</th><th>状态 / 余额</th><th>成功会员订单次数</th><th>任务占用</th><th>使用状态 / 对账</th></tr></thead><tbody id="cardRows"><tr><td colspan="5">打开此页面后读取记录</td></tr></tbody></table></div></div>
 <div class="panel"><h2>卡片消费交易（交易对账）</h2><p class="muted">查询会读取完整分页统计授权流水，指定页明细用于对账；这些流水不参与卡片支付次数限制。授权成功计一次，清算、退款、撤销和拒付不再增加次数；已累计的成功授权不回退。消费授权不代表订阅开通成功，不自动核销 CDK 或退款。需要 transactions:read 权限。</p><div class="row"><label>卡 ID（自动读取）<select id="transactionCardId"><option value="">请先同步平台卡片</option></select></label><label>页码<input id="transactionPage" type="number" min="1" value="1" inputmode="numeric"></label><button id="loadTransactions" class="secondary">查询交易</button></div><pre id="cardTransactions">尚未查询。</pre></div>
 <div class="panel"><h2>申请卡片</h2><p>每张新卡固定首充 20 USD，只选择最低首充不高于 20 的可用产品。卡片加入共享卡池（本地数量不限），供各套餐使用。充值任务使用状态正常且未停用的卡，每张卡最多成功支付 3 次，满额后自动停用。实际支付预选无合格现有卡时，才按需补开一张。卡内不足时按本次套餐完整 USD 金额补款，支付前核对余额足额；账户余额不足时提示联系客服。</p><form id="applyCardForm" class="row"><button>首充 20 USD 申请一张卡</button></form><p class="muted">产品按后台开卡偏好自动选择，仅在申请时核对产品库存和首充要求，不限制现有卡充值。会员充值所需的套餐支付金额请在“Orbitcard 配置”中填写。</p><p id="cardApplicationState" role="status" aria-live="polite"></p></div>
 <div class="panel"><div class="row between"><h2>开卡申请记录</h2><button id="refreshIssues" class="secondary">确认原开卡 / 补款</button></div><p class="muted">结果待确认时保留同一申请身份，不更换产品或幂等键重开。</p><div class="table-wrap"><table><thead><tr><th>时间 / 申请标识</th><th>产品 / 首充 USD</th><th>用途 / 状态</th><th>平台订单 / 卡 ID</th></tr></thead><tbody id="issueRows"><tr><td colspan="4">打开此页面后读取记录</td></tr></tbody></table></div></div>
-<div class="panel"><h2>卡片补款流水</h2><p class="muted">补款成功后还会核对卡片可用余额。未知结果保留原补款、卡片占用及 CDK；已知订单号只匹配原充值流水，不按金额或时间猜测。</p><div class="table-wrap"><table><thead><tr><th>时间 / 任务</th><th>卡 ID / 本次补款 USD</th><th>状态 / 平台订单</th><th>资金快照</th></tr></thead><tbody id="fundingRows"><tr><td colspan="4">打开此页面后读取记录</td></tr></tbody></table></div></div>
+<div class="panel"><div class="row between"><div><h2>ChatGPT 卡片补款流水</h2><p class="muted">仅记录 ChatGPT (Orbitcard) 订单触发的卡片补款。补款成功后还会核对卡片可用余额；未知结果保留原补款、卡片占用及 CDK。</p></div><button type="button" class="secondary" data-jump-gemini-orders="1">查看 Gemini 独立补款流水 →</button></div><div class="table-wrap"><table><thead><tr><th>时间 / 任务</th><th>卡 ID / 本次补款 USD</th><th>状态 / 平台订单</th><th>资金快照</th></tr></thead><tbody id="fundingRows"><tr><td colspan="4">打开此页面后读取记录</td></tr></tbody></table></div></div>
 </section>
 <section id="settings" class="view" hidden>
 <div class="panel"><h2>接单设置</h2><form id="configForm" class="settings-inline-form"><label>并发上限<input id="maxConcurrent" type="number" min="1" max="100" required></label><label class="check"><input id="maintenance" type="checkbox">暂停接单（已有订单继续查询）</label><button>保存设置</button></form></div>
@@ -300,8 +355,9 @@
 </fieldset></form></dialog>
 <dialog id="gemini3dsDialog" class="cdk-status-dialog gemini-3ds-dialog" aria-labelledby="gemini3dsTitle">
 <div class="stack">
-<div class="row between"><div><h2 id="gemini3dsTitle">Gemini 3DS 实时安全验证</h2><code id="gemini3dsOrderNo"></code></div><span id="gemini3dsPhasePill" class="pill pending">加载中</span></div>
+<div class="row between"><div><h2 id="gemini3dsTitle">Gemini 3DS 实时安全验证</h2><code id="gemini3dsOrderNo"></code></div><div class="row"><span id="gemini3dsCountdown" class="muted"></span><span id="gemini3dsPhasePill" class="pill pending">加载中</span></div></div>
 <p id="gemini3dsMessage" class="muted">正在获取 3DS 验证状态…</p>
+<div class="row between"><small id="gemini3dsActionStatus" class="muted" hidden></small><a id="gemini3dsChallengeLink" href="#" target="_blank" rel="noopener noreferrer" hidden>打开银行验证链接 ↗</a></div>
 <div id="gemini3dsScreenWrap" class="gemini-3ds-screen-wrap" hidden>
 <img id="gemini3dsScreenImg" class="gemini-3ds-screen-img" alt="3DS 实时画面">
 <small class="muted">可直接点击画面中任意按钮/控件发送坐标点击</small>
@@ -317,6 +373,24 @@
 <button id="gemini3dsRefresh" type="button" class="secondary">刷新画面</button>
 <button id="gemini3dsCancel" type="button" class="secondary">取消 3DS</button>
 <button id="gemini3dsClose" type="button" class="secondary">关闭窗口</button>
+</div>
+</div>
+</dialog>
+<dialog id="geminiCdkTrackDialog" class="cdk-status-dialog gemini-cdk-track-dialog" aria-labelledby="geminiCdkTrackTitle">
+<div class="stack">
+<div class="row between"><div><h2 id="geminiCdkTrackTitle">Gemini 卡密全生命周期追踪</h2><code id="geminiCdkTrackCode"></code></div><span id="geminiCdkTrackStatusPill" class="pill">读取中</span></div>
+<div id="geminiCdkTrackLifecycle" class="gem-cdk-lifecycle"></div>
+<div id="geminiCdkTrackMeta" class="gem-cdk-meta-grid"></div>
+<div class="stack">
+<h3>关联兑换尝试与订单记录</h3>
+<div id="geminiCdkTrackAttempts" class="gem-cdk-attempts">正在加载追踪记录…</div>
+</div>
+<div class="row between">
+<div class="row">
+<button id="geminiCdkTrackJumpOrders" type="button" class="secondary">在 Gemini 订单页查看</button>
+<button id="geminiCdkTrackRefresh" type="button" class="secondary">刷新追踪</button>
+</div>
+<button id="geminiCdkTrackClose" type="button" class="secondary">关闭窗口</button>
 </div>
 </div>
 </dialog>

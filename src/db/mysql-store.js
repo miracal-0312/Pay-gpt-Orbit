@@ -166,14 +166,30 @@ function mapCdkRow(row) {
     const occupied = Boolean(row.used_at) || ['PENDING', 'RUNNING'].includes(row.gemini_order_status)
         || (!row.task_local_released_at && (['running', 'manual'].includes(row.task_status)
         || ['preparing', 'prepared', 'funding_waiting', 'funding_review', 'balance_blocked', 'support_locked'].includes(row.orbitcard_state)));
+    const geminiAttemptCount = Number(row.gemini_attempt_count || 0);
+    const geminiRefundCapped = !redeemed && Boolean(row.used_at)
+        && row.gemini_order_status === 'FAILED' && !row.gemini_cdk_refunded;
     return { code: row.cdk_code, plan_type: row.plan_type, plan_label: planLabel(row.plan_type),
         type: row.type, shipped: Boolean(row.shipped_at), created_at: row.created_at, jobKey: row.job_key,
+        used_at: row.used_at || null,
         manual_redeemed_at: row.manual_redeemed_at || null, manual_redeemed_by: row.manual_redeemed_by || '',
         manual_redemption_reason: row.manual_redemption_reason || '',
         order_business_status: manualResult ? 'closed' : null, order_business_result: manualResult,
         orbitcard_pending_confirmation: !redeemed && !manualResult && !row.task_local_released_at && row.task_status === 'manual',
         orbitcard_balance_blocked: !redeemed && !row.task_local_released_at && row.orbitcard_state==='balance_blocked',
         orbitcard_support_locked: !redeemed && (manualResult === 'failed' || !row.task_local_released_at && row.orbitcard_state==='support_locked'),
+        gemini_attempt_count: geminiAttemptCount,
+        gemini_order_no: row.gemini_order_no || null,
+        gemini_order_status: row.gemini_order_status || null,
+        gemini_order_stage: row.gemini_order_stage || null,
+        gemini_stage_label: row.gemini_stage_label || '',
+        gemini_email: row.gemini_email || '',
+        gemini_order_mode: row.gemini_order_mode || '',
+        gemini_error_code: row.gemini_error_code || null,
+        gemini_error_message: row.gemini_error_message || '',
+        gemini_cdk_refunded: Boolean(row.gemini_cdk_refunded),
+        gemini_refund_capped: geminiRefundCapped,
+        gemini_order_updated_at: row.gemini_order_updated_at || null,
         status: redeemed ? 'redeemed' : occupied ? 'processing' : 'unused' };
 }
 
@@ -181,13 +197,30 @@ const CDK_LIST_SELECT = `SELECT c.*, t.job_key, t.status AS task_status, t.orbit
         t.manual_local_released_at AS task_local_released_at, t.manual_result AS task_manual_result,
         (SELECT m.manual_result FROM orbitcard_admin_orders m WHERE m.cdk_code = c.cdk_code AND m.manual_local_released_at IS NULL ORDER BY m.created_at DESC LIMIT 1) AS admin_manual_result,
         (SELECT m.state FROM orbitcard_admin_orders m WHERE m.cdk_code = c.cdk_code AND m.manual_local_released_at IS NULL ORDER BY m.created_at DESC LIMIT 1) AS manual_state,
-        (SELECT g.status FROM gemini_orders g WHERE g.cdk_code = c.cdk_code ORDER BY g.id DESC LIMIT 1) AS gemini_order_status
-    FROM cdk_codes c LEFT JOIN task_logs t ON t.id = (SELECT MAX(id) FROM task_logs WHERE cdk_code = c.cdk_code)
+        (SELECT COUNT(*) FROM gemini_orders g2 WHERE g2.cdk_code = c.cdk_code) AS gemini_attempt_count,
+        g.order_no AS gemini_order_no,
+        g.status AS gemini_order_status,
+        g.stage AS gemini_order_stage,
+        g.stage_label AS gemini_stage_label,
+        g.email AS gemini_email,
+        g.order_mode AS gemini_order_mode,
+        g.error_code AS gemini_error_code,
+        g.error_message AS gemini_error_message,
+        g.cdk_refunded AS gemini_cdk_refunded,
+        g.updated_at AS gemini_order_updated_at
+    FROM cdk_codes c
+    LEFT JOIN task_logs t ON t.id = (SELECT MAX(id) FROM task_logs WHERE cdk_code = c.cdk_code)
+    LEFT JOIN gemini_orders g ON g.id = (SELECT MAX(id) FROM gemini_orders WHERE cdk_code = c.cdk_code)
     WHERE c.is_active = 1`;
 
-async function listCdks(planType = '') {
-    const filtered = planType ? ' AND c.plan_type = ?' : '';
-    const rows = await runQuery(`${CDK_LIST_SELECT}${filtered} ORDER BY c.id DESC LIMIT 2000`, planType ? [planType] : []);
+async function listCdks(planType = '', channel = '') {
+    const clauses = [];
+    const params = [];
+    if (planType) { clauses.push('c.plan_type = ?'); params.push(planType); }
+    if (channel === 'gemini') clauses.push("c.plan_type LIKE 'gemini%'");
+    else if (channel === 'gpt') clauses.push("c.plan_type NOT LIKE 'gemini%'");
+    const filtered = clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
+    const rows = await runQuery(`${CDK_LIST_SELECT}${filtered} ORDER BY c.id DESC LIMIT 2000`, params);
     return rows.map(mapCdkRow);
 }
 
@@ -198,9 +231,11 @@ async function getCdkRedemptionStatus(cdk) {
     return { status, redeemed: status === 'redeemed' };
 }
 
-async function listCdksExportPage(planType = '', beforeId = null) {
+async function listCdksExportPage(planType = '', beforeId = null, channel = '') {
     const params = [], clauses = [];
     if (planType) { clauses.push('c.plan_type = ?'); params.push(planType); }
+    if (channel === 'gemini') clauses.push("c.plan_type LIKE 'gemini%'");
+    else if (channel === 'gpt') clauses.push("c.plan_type NOT LIKE 'gemini%'");
     if (beforeId !== null) { clauses.push('c.id < ?'); params.push(beforeId); }
     const rows = await runQuery(`${CDK_LIST_SELECT}${clauses.length ? ` AND ${clauses.join(' AND ')}` : ''} ORDER BY c.id DESC LIMIT 500`, params);
     return rows.map(row => ({ id: Number(row.id), ...mapCdkRow(row) }));
@@ -310,7 +345,7 @@ async function getAdminData() {
             COALESCE(SUM(business_state IN ('preparing','prepared','funding_waiting','funding_review','retry_waiting','funding_pending','card_pending','submitting','pending','manual')),0) AS pending
             FROM (SELECT CASE WHEN manual_result IN ('success','failed') THEN manual_result ELSE orbitcard_state END AS business_state
                 FROM task_logs WHERE orbitcard_client_order_no IS NOT NULL) AS order_results`),
-        runQuery('SELECT COUNT(*) AS total, COALESCE(SUM(used_at IS NOT NULL),0) AS used FROM cdk_codes WHERE is_active = 1'),
+        runQuery("SELECT COUNT(*) AS total, COALESCE(SUM(used_at IS NOT NULL),0) AS used FROM cdk_codes WHERE is_active = 1 AND plan_type NOT LIKE 'gemini%'"),
         listAdminTaskLogs(), core.getMaintenanceModeState(), getMaxConcurrentActivations(), core.getTelegramConfig()
     ]);
     return { config: { max_concurrent_activations: max, maintenance_mode: maintenance.enabled, maintenance_mode_drain: maintenance.drain },

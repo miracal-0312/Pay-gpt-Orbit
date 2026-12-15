@@ -151,7 +151,7 @@ app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '256kb' }));
 // Serve Kawaii Cat Gemini frontend on gemini.yzwai.cc and redirect /gemini, /redeem on pay.yzwai.cc to https://gemini.yzwai.cc/.
 app.get(['/', '/gemini', '/redeem'], handleGeminiPortalPage);
 const { authenticateAdmin, requireSecondaryAuth } = require('./http/admin-http')(app, { store, ensureStoreReady, getTotalActiveJobs: () => waitingQueue.activeCount(), cardService, manualService, emailNotifications });
-registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, upstream: geminiUpstream, authenticateAdmin, requireSecondaryAuth, mountPortalRoute: false });
+registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, upstream: geminiUpstream, logs: runtimeLog, authenticateAdmin, requireSecondaryAuth, mountPortalRoute: false });
 
 async function publicPlans() {
     const cfg = typeof store.getGptApiConfig === 'function' ? await store.getGptApiConfig() : {};
@@ -195,8 +195,17 @@ app.get('/api/health', async (req, res) => {
     catch (_) { res.status(503).json({ success: false }); }
 });
 app.get('/api/admin/data', async (req, res, next) => {
-    try { res.json({ ...(await store.getAdminData()), runtime: { active_foreground_jobs: waitingQueue.activeCount(), waiting_jobs: waitingQueue.count, max_waiting_jobs: 1 } }); }
-    catch (error) { next(error); }
+    try {
+        const [data, geminiStats] = await Promise.all([
+            store.getAdminData(),
+            typeof store.getGeminiStats === 'function' ? store.getGeminiStats() : Promise.resolve(null)
+        ]);
+        res.json({
+            ...data,
+            gemini_stats: geminiStats,
+            runtime: { active_foreground_jobs: waitingQueue.activeCount(), waiting_jobs: waitingQueue.count, max_waiting_jobs: 1 }
+        });
+    } catch (error) { next(error); }
 });
 
 const handleActivationRequest = require('./payments/activation-service')({ store, ensureStoreReady, activeJobs, runWorker, log, broadcast, waitingQueue, isDraining: () => draining });

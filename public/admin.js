@@ -17,6 +17,8 @@ let cdkPlans = {};
 const initialLoginUrl = typeof document !== 'undefined' ? document.querySelector?.('meta[name="admin-login-url"]')?.getAttribute?.('content') : '';
 let loginUrl = typeof initialLoginUrl === 'string' && initialLoginUrl.startsWith('/') && !initialLoginUrl.startsWith('//') ? initialLoginUrl : '/admin-login', selected = 'overview', savedBaseUrl = '';
 let selectedDiagnostic = 'api';
+let selectedOverviewChannel = 'gpt';
+let cdkChannel = 'gpt', cdkGptPlans = [], cdkGeminiPlans = [], cdkLastCodes = [];
 let cdkPlanFilter = '', cdkLoadSequence = 0, cdkLoadedFilter = null, cdkLoadedCount = 0;
 let cdkExporting = false;
 let cdkEditing = null, cdkStatusSaving = false;
@@ -119,9 +121,34 @@ function renderTasks(tasks) {
         return `<tr><td>${escapeHtml(task.time)}<br><code>${escapeHtml(task.cdk)}</code></td><td>${escapeHtml(task.provider === 'orbitcard' ? task.token : '历史账号')}<br><code>${escapeHtml(task.order_id || task.client_order_no || task.jobKey)}</code><br>卡 ID：${escapeHtml(cardLabel)}</td><td>${outcome}</td><td>${escapeHtml(fee)}</td><td>${escapeHtml(payment)}</td><td>${refresh} <button class="secondary" data-download-audit="${escapeHtml(task.jobKey)}">下载日志</button> <button class="secondary" data-debug-trace="${escapeHtml(task.jobKey)}">链路日志</button></td></tr>`;
     }).join('') || '<tr><td colspan="6">暂无任务</td></tr>';
 }
+function renderGeminiOverviewStats(gs) {
+    if (!gs) return;
+    if ($('gemTotal')) $('gemTotal').textContent = gs.total ?? 0;
+    if ($('gemSuccess')) $('gemSuccess').textContent = gs.success ?? 0;
+    if ($('gemFailed')) $('gemFailed').textContent = Number(gs.failed || 0) + Number(gs.cancelled || 0);
+    if ($('gemPending')) $('gemPending').textContent = gs.pending ?? 0;
+    if ($('geminiOrderBadge')) {
+        const awaitCnt = Number(gs.awaiting_confirm || 0);
+        $('geminiOrderBadge').textContent = awaitCnt > 0 ? `${gs.total ?? 0} · ${awaitCnt}待确认` : String(gs.total ?? 0);
+    }
+}
+if (typeof window !== 'undefined') window.renderGeminiOverviewStats = renderGeminiOverviewStats;
+function applyOverviewChannelUi() {
+    for (const btn of document.querySelectorAll('[data-overview-channel]')) {
+        const active = btn.dataset.overviewChannel === selectedOverviewChannel;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+    }
+    for (const panel of document.querySelectorAll('[data-overview-panel]')) {
+        panel.hidden = panel.dataset.overviewPanel !== selectedOverviewChannel;
+    }
+}
 async function loadOverview() {
+    applyOverviewChannelUi();
     const data = await request('/api/admin/data');
     for (const key of ['total','success','failed','pending']) $(key).textContent = data.stats?.[key] || 0;
+    if ($('gptOrderBadge')) $('gptOrderBadge').textContent = String(data.stats?.total || 0);
+    renderGeminiOverviewStats(data.gemini_stats);
     $('maxConcurrent').value = data.config.max_concurrent_activations;
     $('maintenance').checked = data.config.maintenance_mode;
     renderTasks(data.logs || []);
@@ -129,6 +156,9 @@ async function loadOverview() {
     $('botState').textContent = telegram.bot_token_saved ? '已保存 Bot Token' : '未配置 Bot Token';
     $('adminChat').value = telegram.admin_chat_id || ''; $('groupChat').value = telegram.group_chat_id || '';
     for (const [id, key] of [['notifyAdmin','notify_admin'],['notifyGroup','notify_group'],['onSuccess','on_success'],['onFailure','on_failure']]) $(id).checked = Boolean(telegram[key]);
+    if (selectedOverviewChannel === 'gemini' && typeof window.loadGeminiOrders === 'function') {
+        await window.loadGeminiOrders();
+    }
 }
 function lockEmailNotificationForm() {
     $('emailNotificationFields').disabled = true;
@@ -400,10 +430,16 @@ function renderCardRow(card, sync = null) {
 async function loadCards(sync = null) {
     const data = await request('/api/admin/orbitcard/cards');
     const present = data.cards.filter(card => !['DELETED', 'UNAVAILABLE'].includes(card.provider_status));
-    const visible = present.filter(card => {
+    const isExhausted = card => {
         const limit = card.max_successful_orders || 3;
-        return !(card.quota_exhausted ?? (Number(card.successful_order_count) >= limit));
-    });
+        return Boolean(card.quota_exhausted ?? (Number(card.successful_order_count) >= limit));
+    };
+    const exhaustedCount = present.filter(isExhausted).length;
+    if ($('showExhaustedCardsLabel')) {
+        $('showExhaustedCardsLabel').textContent = `显示已满 3 次上限的停用卡（当前 ${exhaustedCount} 张）`;
+    }
+    const showExhausted = Boolean($('showExhaustedCards')?.checked);
+    const visible = showExhausted ? present : present.filter(card => !isExhausted(card));
     const currentCardId = $('transactionCardId').value;
     $('transactionCardId').replaceChildren(new Option('请选择平台卡片', ''));
     for (const card of present) $('transactionCardId').add(new Option(`${card.card_id} / ${card.last4 ? `****${card.last4}` : '尾号未提供'}`, card.card_id));
@@ -484,6 +520,46 @@ const GEMINI_FALLBACK_PLANS = [
     { type: 'gemini_ultra_5x', name: 'Google AI Ultra 5X (Gemini)' },
     { type: 'gemini_ultra_20x', name: 'Google AI Ultra 20X (Gemini)' }
 ];
+cdkGeminiPlans = GEMINI_FALLBACK_PLANS;
+function renderCdkChannelControls() {
+    const isGemini = cdkChannel === 'gemini';
+    for (const btn of document.querySelectorAll('[data-cdk-channel]')) {
+        const active = btn.dataset.cdkChannel === cdkChannel;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+    }
+    if ($('cdkCreateTitle')) $('cdkCreateTitle').textContent = isGemini ? '生成与导入 Gemini AI 卡密' : '生成与导入 ChatGPT 卡密';
+    if ($('cdkChannelTag')) {
+        $('cdkChannelTag').textContent = isGemini ? '当前业务线：Gemini AI' : '当前业务线：ChatGPT (GPT)';
+        $('cdkChannelTag').className = `pill ${isGemini ? 'pending' : 'running'}`;
+    }
+    if ($('cdkListTitle')) $('cdkListTitle').textContent = isGemini ? 'Gemini AI 卡密列表' : 'ChatGPT 卡密列表';
+    if ($('geminiCdkTrackerBar')) $('geminiCdkTrackerBar').hidden = !isGemini;
+
+    const activePlans = isGemini ? cdkGeminiPlans : cdkGptPlans;
+    const current = $('planType').value;
+    $('planType').innerHTML = activePlans.length
+        ? activePlans.map(plan => `<option value="${escapeHtml(plan.type)}">${escapeHtml(plan.name)} (${escapeHtml(plan.type)})</option>`).join('')
+        : (isGemini ? '<option value="">无可用 Gemini 套餐</option>' : '<option value="">ChatGPT 卡台未开放可兑换套餐</option>');
+    if (activePlans.some(plan => plan.type === current)) $('planType').value = current;
+    $('generateForm').querySelector('button').disabled = !activePlans.length;
+    $('importForm').querySelector('button').disabled = !activePlans.length;
+
+    const filters = isGemini
+        ? cdkGeminiPlans.map(plan => [plan.type, plan.name])
+        : (() => {
+            const list = Object.entries(cardPlans).map(([type, name]) => [type, cdkPlans[type] || name]);
+            for (const plan of cdkGptPlans) {
+                if (!Object.hasOwn(cardPlans, plan.type)) list.push([plan.type, plan.name]);
+            }
+            return list;
+        })();
+    if (cdkPlanFilter && !filters.some(([type]) => type === cdkPlanFilter)) cdkPlanFilter = '';
+    const allLabel = isGemini ? '全部 Gemini' : '全部 ChatGPT';
+    $('cdkFilters').innerHTML = `<button type="button" data-cdk-plan="" aria-pressed="${cdkPlanFilter === ''}">${allLabel}</button>`
+        + filters.map(([type, name]) => `<button type="button" data-cdk-plan="${escapeHtml(type)}" aria-pressed="${cdkPlanFilter === type}">${escapeHtml(name)}</button>`).join('');
+    for (const button of $('cdkFilters').querySelectorAll('button')) button.classList.toggle('active', button.dataset.cdkPlan === cdkPlanFilter);
+}
 async function loadCdkPlans() {
     let gptPlans = [], geminiPlans = GEMINI_FALLBACK_PLANS;
     try {
@@ -493,25 +569,58 @@ async function loadCdkPlans() {
     } catch (error) {
         notice(`ChatGPT 卡台套餐目录读取失败（Gemini 套餐仍可用）：${error.message}`, 'error');
     }
+    cdkGptPlans = gptPlans;
+    cdkGeminiPlans = geminiPlans;
     const plans = [...gptPlans, ...geminiPlans];
     cdkPlans = Object.fromEntries(plans.map(plan => [plan.type, plan.name]));
-    const current = $('planType').value;
-    $('planType').innerHTML = plans.length
-        ? plans.map(plan => `<option value="${escapeHtml(plan.type)}">${escapeHtml(plan.name)} (${escapeHtml(plan.type)})</option>`).join('')
-        : '<option value="">卡台未开放可兑换套餐</option>';
-    if (cdkPlans[current]) $('planType').value = current;
-    $('generateForm').querySelector('button').disabled = !plans.length;
-    $('importForm').querySelector('button').disabled = !plans.length;
-    const filters = Object.entries(cardPlans).map(([type, name]) => [type, cdkPlans[type] || name]);
-    for (const [type, name] of Object.entries(cdkPlans)) {
-        if (!Object.hasOwn(cardPlans, type)) filters.push([type, name]);
-    }
-    $('cdkFilters').innerHTML = `<button type="button" data-cdk-plan="" aria-pressed="${cdkPlanFilter === ''}">全部</button>`
-        + filters.map(([type, name]) => `<button type="button" data-cdk-plan="${escapeHtml(type)}" aria-pressed="${cdkPlanFilter === type}">${escapeHtml(name)}</button>`).join('');
-    for (const button of $('cdkFilters').querySelectorAll('button')) button.classList.toggle('active', button.dataset.cdkPlan === cdkPlanFilter);
+    renderCdkChannelControls();
 }
 function cdkListQuery() {
-    return new URLSearchParams({ plan_type: cdkPlanFilter, status: $('cdkStatusFilter').value, shipped: $('cdkShippedFilter').value }).toString();
+    const ch = typeof cdkChannel === 'string' ? cdkChannel : '';
+    const params = { plan_type: cdkPlanFilter, status: $('cdkStatusFilter').value, shipped: $('cdkShippedFilter').value };
+    if (ch) params.channel = ch;
+    return new URLSearchParams(params).toString();
+}
+function renderCdkTableRows(codes) {
+    const queryText = String($('cdkSearchInput')?.value || '').trim().toLowerCase();
+    const visible = queryText
+        ? codes.filter(c => [c.code, c.plan_label, c.plan_type, c.gemini_order_no, c.gemini_email, c.gemini_stage_label, c.gemini_error_code]
+            .some(v => String(v || '').toLowerCase().includes(queryText)))
+        : codes;
+    $('cdkRows').innerHTML = visible.map(code => {
+        const isGemini = String(code.plan_type || '').toLowerCase().startsWith('gemini');
+        let extra = '';
+        if (code.manual_redeemed_at) {
+            extra = `<br>人工售后核销<br>${escapeHtml(code.manual_redeemed_by)} · ${escapeHtml(code.manual_redeemed_at)}<br>${escapeHtml(code.manual_redemption_reason)}`;
+        } else if (isGemini) {
+            const cnt = Number(code.gemini_attempt_count || 0);
+            const ord = code.gemini_order_no ? `<code>${escapeHtml(code.gemini_order_no)}</code>` : '';
+            const email = code.gemini_email ? ` · ${escapeHtml(code.gemini_email)}` : '';
+            const stageTxt = escapeHtml(code.gemini_stage_label || code.gemini_error_code || code.gemini_order_stage || '');
+            if (code.gemini_order_status === 'PENDING' || code.gemini_order_status === 'RUNNING') {
+                extra = `<br><small>进行中 · ${ord}${email}${stageTxt ? `<br>${stageTxt}` : ''}</small>`;
+            } else if (code.gemini_order_status === 'SUCCESS') {
+                extra = `<br><small>已激活 · ${ord}${email}</small>`;
+            } else if (code.gemini_refund_capped) {
+                extra = `<br><small>失败已锁定（累计 ${cnt} 次尝试，需人工核查/退码）<br>最近：${ord}${email}${stageTxt ? ` · ${stageTxt}` : ''}</small>`;
+            } else if (cnt > 0) {
+                extra = `<br><small>已退回可重用（累计 ${cnt} 次尝试）<br>最近：${ord}${email}${stageTxt ? ` · ${stageTxt}` : ''}</small>`;
+            } else {
+                extra = '<br><small>尚未发起兑换</small>';
+            }
+        } else if (code.orbitcard_support_locked) {
+            extra = code.order_business_status === 'closed' ? '<br>订单已关闭；CDK保留售后占用' : '<br>支付失败，已锁定；请人工售后';
+        } else if (code.orbitcard_balance_blocked) {
+            extra = '<br>账户余额不足，CDK 已锁定';
+        } else if (code.orbitcard_pending_confirmation) {
+            extra = '<br>结果待确认';
+        }
+        const gemBtns = isGemini
+            ? `<button type="button" class="secondary" data-gem-cdk-track="${escapeHtml(code.code)}">状态追踪</button>${code.gemini_order_no ? `<button type="button" class="secondary" data-gem-cdk-orders="${escapeHtml(code.code)}">查订单</button>` : ''}`
+            : '';
+        return `<tr><td><code>${escapeHtml(code.code)}</code></td><td>${escapeHtml(code.plan_label || code.plan_type)}</td><td>${status(code.status)}${extra}</td><td>${code.shipped ? '已出库' : '未出库'}</td><td>${gemBtns}<button type="button" class="secondary" data-cdk-status="${escapeHtml(code.code)}" data-cdk-state="${escapeHtml(code.status)}" data-cdk-shipped="${code.shipped}">修改状态</button>${!code.shipped && code.status === 'unused' ? `<button class="danger" data-delete-cdk="${escapeHtml(code.code)}">删除</button>` : ''}</td></tr>`;
+    }).join('') || '<tr><td colspan="5">暂无匹配卡密</td></tr>';
+    return visible.length;
 }
 async function loadCdks() {
     const filter = cdkPlanFilter, query = cdkListQuery(), sequence = ++cdkLoadSequence;
@@ -520,8 +629,28 @@ async function loadCdks() {
     $('cdkListSummary').textContent = '正在加载卡密…';
     const codes = await request(`/api/admin/cdks?${query}`);
     if (sequence !== cdkLoadSequence) return;
-    $('cdkRows').innerHTML = codes.map(code => `<tr><td><code>${escapeHtml(code.code)}</code></td><td>${escapeHtml(code.plan_label || code.plan_type)}</td><td>${status(code.status)}${code.manual_redeemed_at ? `<br>人工售后核销<br>${escapeHtml(code.manual_redeemed_by)} · ${escapeHtml(code.manual_redeemed_at)}<br>${escapeHtml(code.manual_redemption_reason)}` : code.orbitcard_support_locked ? code.order_business_status === 'closed' ? '<br>订单已关闭；CDK保留售后占用' : '<br>支付失败，已锁定；请人工售后' : code.orbitcard_balance_blocked ? '<br>账户余额不足，CDK 已锁定' : code.orbitcard_pending_confirmation ? '<br>结果待确认' : ''}</td><td>${code.shipped ? '已出库' : '未出库'}</td><td><button type="button" class="secondary" data-cdk-status="${escapeHtml(code.code)}" data-cdk-state="${escapeHtml(code.status)}" data-cdk-shipped="${code.shipped}">修改状态</button>${!code.shipped && code.status === 'unused' ? `<button class="danger" data-delete-cdk="${escapeHtml(code.code)}">删除</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5">暂无卡密</td></tr>';
-    $('cdkListSummary').textContent = `${filter ? (cdkPlans[filter] || cardPlans[filter] || filter) : '全部套餐'}：显示最近 ${codes.length} 条${codes.length === 2000 ? '（已达页面上限）' : ''}`;
+    if (typeof cdkLastCodes !== 'undefined') cdkLastCodes = codes;
+    const shownCount = renderCdkTableRows(codes);
+    const ch = typeof cdkChannel === 'string' ? cdkChannel : '';
+    if (ch === 'gemini' && $('geminiCdkTrackerBar')) {
+        $('geminiCdkTrackerBar').hidden = false;
+        const unused = codes.filter(c => c.status === 'unused');
+        const refundedUnused = unused.filter(c => Number(c.gemini_attempt_count || 0) > 0);
+        const processing = codes.filter(c => c.status === 'processing');
+        const capped = processing.filter(c => c.gemini_refund_capped);
+        const redeemed = codes.filter(c => c.status === 'redeemed');
+        const shipped = codes.filter(c => c.shipped);
+        if ($('gemCdkStatTotal')) $('gemCdkStatTotal').textContent = String(codes.length);
+        if ($('gemCdkStatUnused')) $('gemCdkStatUnused').textContent = String(unused.length);
+        if ($('gemCdkStatRefunded')) $('gemCdkStatRefunded').textContent = `含失败退回 ${refundedUnused.length}`;
+        if ($('gemCdkStatProcessing')) $('gemCdkStatProcessing').textContent = String(processing.length);
+        if ($('gemCdkStatCapped')) $('gemCdkStatCapped').textContent = `含失败锁定 ${capped.length}`;
+        if ($('gemCdkStatRedeemed')) $('gemCdkStatRedeemed').textContent = String(redeemed.length);
+        if ($('gemCdkStatShipped')) $('gemCdkStatShipped').textContent = `已出库 ${shipped.length}`;
+    }
+    const channelLabel = ch === 'gemini' ? 'Gemini AI' : ch === 'gpt' ? 'ChatGPT (GPT)' : '套餐';
+    const searchHint = shownCount !== codes.length ? `（搜索命中 ${shownCount} 条）` : '';
+    $('cdkListSummary').textContent = `${filter ? (cdkPlans[filter] || cardPlans[filter] || filter) : `全部 ${channelLabel}`}：显示最近 ${codes.length} 条${searchHint}${codes.length === 2000 ? '（已达页面上限）' : ''}`;
     cdkLoadedFilter = query;
     cdkLoadedCount = codes.length;
     $('exportCdks').disabled = cdkExporting || !codes.length;
@@ -613,8 +742,8 @@ async function exportCdks() {
             }
             throw new Error(data.message || `导出失败（HTTP ${response.status}）`);
         }
-        downloadBlob(await response.blob(), `cdks-${filter || 'all'}-${format}-${new Date().toISOString().slice(0, 10)}.csv`);
-        notice(`${filter ? (cdkPlans[filter] || cardPlans[filter] || filter) : '全部套餐'}的 CDK 已按配置导出${markShipped ? '并标记出库' : '，出库状态未变更'}`, 'success');
+        downloadBlob(await response.blob(), `cdks-${filter || `${cdkChannel}-all`}-${format}-${new Date().toISOString().slice(0, 10)}.csv`);
+        notice(`${filter ? (cdkPlans[filter] || cardPlans[filter] || filter) : (cdkChannel === 'gemini' ? '全部 Gemini 套餐' : '全部 ChatGPT 套餐')}的 CDK 已按配置导出${markShipped ? '并标记出库' : '，出库状态未变更'}`, 'success');
         if (query === cdkListQuery()) {
             try { await loadCdks(); }
             catch (error) { notice(`文件已导出，但列表刷新失败：${error.message}。请重新加载列表。`, 'error'); }
@@ -625,9 +754,35 @@ async function exportCdks() {
         button.disabled = !localStorage.getItem(SECONDARY_KEY) || !cdkLoadedCount || cdkLoadedFilter !== cdkListQuery();
     }
 }
+let runtimeLogEntries = [], runtimeLogSourceFilter = 'all';
+function classifyRuntimeSource(entry) {
+    const src = String(entry?.source || '').toLowerCase();
+    const jk = String(entry?.jobKey || '');
+    if (src === 'gemini' || src === 'gemini_funding' || /^gem-|^GM[A-Z0-9]{6,}/i.test(jk)) return 'gemini';
+    if (src === 'orbitcard') return 'gpt';
+    if (src === 'admin') return 'admin';
+    return 'system';
+}
+function renderRuntimeLogs() {
+    const term = String($('runtimeLogSearch')?.value || '').trim().toLowerCase();
+    const filtered = runtimeLogEntries.filter(entry => {
+        if (runtimeLogSourceFilter !== 'all' && classifyRuntimeSource(entry) !== runtimeLogSourceFilter) return false;
+        if (!term) return true;
+        const hay = `${entry.jobKey || ''} ${entry.source || ''} ${entry.event || ''} ${entry.text || ''} ${entry.data ? JSON.stringify(entry.data) : ''}`.toLowerCase();
+        return hay.includes(term);
+    });
+    if ($('runtimeLogStats')) {
+        $('runtimeLogStats').textContent = `显示 ${filtered.length} / ${runtimeLogEntries.length} 条`;
+    }
+    $('runtimeLogs').textContent = filtered.map(entry => {
+        const tag = classifyRuntimeSource(entry).toUpperCase();
+        return `${new Date(entry.ts).toLocaleString()} [${tag} · ${entry.jobKey || entry.source || 'system'}] ${entry.text}${entry.data ? ' ' + JSON.stringify(entry.data) : ''}`;
+    }).join('\n') || (runtimeLogEntries.length ? '当前筛选条件下暂无匹配运行日志' : '暂无日志');
+}
 async function loadLogs() {
     const data = await request('/api/admin/runtime-logs?tail=1&limit=500');
-    $('runtimeLogs').textContent = (data.entries || []).map(entry => `${new Date(entry.ts).toLocaleString()} [${entry.jobKey || 'system'}] ${entry.text}${entry.data ? ' ' + JSON.stringify(entry.data) : ''}`).join('\n') || '暂无日志';
+    runtimeLogEntries = Array.isArray(data.entries) ? data.entries : [];
+    renderRuntimeLogs();
 }
 async function loadSecurity() {
     const data = await request('/api/admin/security/status');
@@ -638,7 +793,14 @@ async function loadSecurity() {
 }
 async function loadLoginLogs() {
     const data = await request('/api/admin/login-logs?limit=100');
-    $('loginLogs').textContent = JSON.stringify(data.logs || [], null, 2);
+    const logs = Array.isArray(data.logs) ? data.logs : [];
+    if ($('loginLogSummary')) {
+        const okCount = logs.filter(l => l.success || l.status === 'success').length;
+        const failCount = logs.length - okCount;
+        const latestIp = logs[0]?.ip || logs[0]?.client_ip || '—';
+        $('loginLogSummary').textContent = `最近 ${logs.length} 条记录 · 成功 ${okCount} · 失败 ${failCount} · 最近 IP：${latestIp}`;
+    }
+    $('loginLogs').textContent = JSON.stringify(logs, null, 2);
 }
 async function loadSelected() {
     if (selected === 'overview') await loadOverview();
@@ -648,7 +810,10 @@ async function loadSelected() {
     if (selected === 'diagnostics') {
         if (selectedDiagnostic === 'runtime') await loadLogs();
         if (selectedDiagnostic === 'login') await loadLoginLogs();
-        if (selectedDiagnostic === 'trace' && localStorage.getItem(SECONDARY_KEY)) await loadManualOrders();
+        if (selectedDiagnostic === 'trace') {
+            if (localStorage.getItem(SECONDARY_KEY)) await loadManualOrders();
+            if (typeof window.loadDiagGeminiOrders === 'function') await window.loadDiagGeminiOrders().catch(() => {});
+        }
     }
     if (selected === 'settings') await Promise.all([loadOverview(), loadSecurity(), loadEmailNotifications()]);
     if (selected === 'cdks' && localStorage.getItem(SECONDARY_KEY)) { await loadCdkPlans().catch(error => { cdkPlans = {}; notice(`套餐目录读取失败：${error.message}`, 'error'); }); await loadCdks(); }
@@ -658,13 +823,22 @@ async function loadSelected() {
 }
 function selectView(tab) {
     if (tab === 'logs') tab = 'diagnostics/runtime';
-    const [view, diagnostic] = tab.split('/');
+    const [view, sub] = tab.split('/');
     tab = view;
     const button = [...$('tabs').querySelectorAll('[data-tab]')].find(item => item.dataset.tab === tab);
     if (!button) return;
+    if (tab === 'overview' && (sub === 'gpt' || sub === 'gemini') && typeof selectedOverviewChannel === 'string') {
+        selectedOverviewChannel = sub;
+        if (typeof applyOverviewChannelUi === 'function') applyOverviewChannelUi();
+    }
+    if (tab === 'cdks' && (sub === 'gpt' || sub === 'gemini') && typeof cdkChannel === 'string') {
+        cdkChannel = sub;
+        if (typeof cdkPlanFilter === 'string') cdkPlanFilter = '';
+        if (typeof renderCdkChannelControls === 'function') renderCdkChannelControls();
+    }
     if (tab === 'diagnostics') {
         const sections = ['api','payment','trace','runtime','login'];
-        if (diagnostic) selectedDiagnostic = sections.includes(diagnostic) ? diagnostic : 'api';
+        if (sub) selectedDiagnostic = sections.includes(sub) ? sub : 'api';
         for (const panel of document.querySelectorAll('[data-diagnostic-panel]')) panel.hidden = panel.dataset.diagnosticPanel !== selectedDiagnostic;
         for (const item of document.querySelectorAll('[data-diagnostic-tab]')) {
             const active = item.dataset.diagnosticTab === selectedDiagnostic;
@@ -681,7 +855,14 @@ function selectView(tab) {
     $('viewTitle').textContent = button.textContent.trim();
     $('viewDescription').textContent = button.dataset.description;
     document.title = button.textContent.trim() + ' · YZWAI';
-    history.replaceState(null, '', '#' + selected + (selected === 'diagnostics' ? '/' + selectedDiagnostic : ''));
+    const hashSuffix = selected === 'diagnostics'
+        ? '/' + selectedDiagnostic
+        : selected === 'overview' && typeof selectedOverviewChannel === 'string' && selectedOverviewChannel === 'gemini'
+            ? '/gemini'
+            : selected === 'cdks' && typeof cdkChannel === 'string' && cdkChannel === 'gemini'
+                ? '/gemini'
+                : '';
+    history.replaceState(null, '', '#' + selected + hashSuffix);
     return perform(loadSelected);
 }
 let cardAvailabilityEditing = null, cardAvailabilitySaving = false;
@@ -717,6 +898,51 @@ document.addEventListener('click', event => {
     if (availability?.dataset.cardAvailability && !availability.disabled) editCardAvailability(availability);
     const button = event.target.closest('[data-diagnostic-tab],[data-open-diagnostic]');
     if (button) selectView('diagnostics/' + (button.dataset.diagnosticTab || button.dataset.openDiagnostic));
+    const ovBtn = event.target.closest('[data-overview-channel]');
+    if (ovBtn) {
+        const ch = ovBtn.dataset.overviewChannel;
+        if (ch === 'gpt' || ch === 'gemini') selectView(`overview/${ch}`);
+        return;
+    }
+    const cdkChBtn = event.target.closest('[data-cdk-channel]');
+    if (cdkChBtn) {
+        const ch = cdkChBtn.dataset.cdkChannel;
+        if (ch === 'gpt' || ch === 'gemini') {
+            cdkChannel = ch;
+            cdkPlanFilter = '';
+            renderCdkChannelControls();
+            history.replaceState(null, '', '#cdks' + (ch === 'gemini' ? '/gemini' : ''));
+            if (localStorage.getItem(SECONDARY_KEY)) perform(loadCdks);
+        }
+        return;
+    }
+    const jumpGemOrders = event.target.closest('[data-jump-gemini-orders]');
+    if (jumpGemOrders) {
+        selectView('overview/gemini');
+        return;
+    }
+    const rtBtn = event.target.closest('[data-runtime-source]');
+    if (rtBtn && rtBtn.dataset.runtimeSource) {
+        runtimeLogSourceFilter = rtBtn.dataset.runtimeSource;
+        for (const item of document.querySelectorAll('[data-runtime-source]')) {
+            const active = item.dataset.runtimeSource === runtimeLogSourceFilter;
+            item.classList.toggle('active', active);
+            item.setAttribute('aria-pressed', String(active));
+        }
+        renderRuntimeLogs();
+        return;
+    }
+    const jumpTab = event.target.closest('[data-jump-tab]');
+    if (jumpTab && jumpTab.dataset.jumpTab) {
+        selectView(jumpTab.dataset.jumpTab);
+    }
+});
+$('runtimeLogSearch')?.addEventListener('input', () => renderRuntimeLogs());
+$('showExhaustedCards')?.addEventListener('change', () => perform(() => loadCards()));
+$('cdkSearchInput')?.addEventListener('input', () => {
+    if (Array.isArray(cdkLastCodes) && cdkLastCodes.length) {
+        renderCdkTableRows(cdkLastCodes);
+    }
 });
 window.addEventListener('hashchange', () => selectView(location.hash.slice(1) || 'overview'));
 $('tabs').addEventListener('click', event => {

@@ -1,7 +1,7 @@
 'use strict';
 
 const net = require('node:net');
-const { GEMINI_PLAN_TYPES, defaultGeminiPlanPrices } = require('./gemini-plans');
+const { GEMINI_PLAN_TYPES, defaultGeminiPlanPrices, normalizeSyncedUpstreamPlans, mergeUpstreamPlans } = require('./gemini-plans');
 const { DEFAULT_COUNTRIES } = require('./gemini-address');
 const money = require('../orbitcard/orbitcard-money');
 
@@ -37,7 +37,9 @@ const GEMINI_CONFIG_KEYS = Object.freeze([
     'gemini_region_confirm_timeout_sec',
     'gemini_allow_user_region_confirm',
     'gemini_site_settings',
-    'gemini_countries'
+    'gemini_countries',
+    'gemini_synced_plans',
+    'gemini_plans_synced_at'
 ]);
 
 function isPrivateOrLocalHost(hostname) {
@@ -257,6 +259,9 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
         let siteSettings = { ...DEFAULT_SITE_SETTINGS };
         try { siteSettings = normalizeSiteSettings(safeJsonParse(map.gemini_site_settings, null)); } catch (_) { siteSettings = { ...DEFAULT_SITE_SETTINGS }; }
         const countries = normalizeCountries(safeJsonParse(map.gemini_countries, null));
+        const syncedPlans = normalizeSyncedUpstreamPlans(safeJsonParse(map.gemini_synced_plans, []));
+        const plansSyncedAt = String(map.gemini_plans_synced_at || '').trim() || null;
+        const effectivePlans = mergeUpstreamPlans(syncedPlans);
         const allowedRegions = normalizeAllowedRegions(safeJsonParse(map.gemini_allowed_regions, map.gemini_allowed_regions || []));
         let regionLockPolicy = 'confirm';
         try { regionLockPolicy = normalizeRegionLockPolicy(map.gemini_region_lock_policy || 'confirm'); } catch (_) { regionLockPolicy = 'confirm'; }
@@ -280,7 +285,10 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
             region_confirm_timeout_sec: regionConfirmTimeoutSec,
             allow_user_region_confirm: map.gemini_allow_user_region_confirm === '1',
             site_settings: siteSettings,
-            countries
+            countries,
+            synced_plans: syncedPlans,
+            plans_synced_at: plansSyncedAt,
+            effective_plans: effectivePlans
         };
         if (includeSecrets) {
             config.upstream_api_key = apiKey;
@@ -348,6 +356,10 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
                 }
             }
             values.gemini_countries = JSON.stringify(countries);
+        }
+        if (Object.hasOwn(input, 'synced_plans')) {
+            values.gemini_synced_plans = JSON.stringify(normalizeSyncedUpstreamPlans(input.synced_plans));
+            values.gemini_plans_synced_at = String(input.plans_synced_at || new Date().toISOString());
         }
         if (Object.keys(values).length) await saveConfigValues(values);
         return getGeminiConfig({ includeSecrets: false });

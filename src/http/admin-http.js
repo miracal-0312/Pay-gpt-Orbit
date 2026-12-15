@@ -873,12 +873,21 @@ function cdkSelection(req, res, exporting = false) {
     return { status, shipped, format, limit: exporting && quantity ? Number(quantity) : Infinity, markShipped: markShipped === 'true' };
 }
 
+function cdkChannelFilter(req, res) {
+    const raw = req.query.channel ?? '';
+    if (typeof raw !== 'string' || !['', 'gpt', 'gemini'].includes(raw)) {
+        res.status(400).json({ success: false, message: '无效的业务线筛选条件（仅支持 gpt 或 gemini）' });
+        return null;
+    }
+    return raw;
+}
+
 // Filter mapped states so export and list use the same redemption/occupation rules.
 // Advance using the source page, including pages containing no matching cards.
-async function* selectedCdkPages(planType, selection) {
+async function* selectedCdkPages(planType, selection, channel = '') {
     let beforeId = null, remaining = selection.limit;
     while (remaining > 0) {
-        const page = await store.listCdksExportPage(planType, beforeId);
+        const page = await store.listCdksExportPage(planType, beforeId, channel);
         if (!page.length) return;
         const matches = page.filter(code => (!selection.status || code.status === selection.status)
             && (!selection.shipped || code.shipped === (selection.shipped === 'true'))).slice(0, remaining);
@@ -891,27 +900,32 @@ async function* selectedCdkPages(planType, selection) {
 app.get('/api/admin/cdks', requireSecondaryAuth, handle(async (req, res) => {
     const planType = cdkPlanFilter(req, res);
     if (planType === null) return;
+    const channel = cdkChannelFilter(req, res);
+    if (channel === null) return;
     const selection = cdkSelection(req, res);
     if (!selection) return;
     await ensureStoreReady();
     res.set('Cache-Control', 'no-store');
-    if (!selection.status && !selection.shipped) return res.json(await store.listCdks(planType));
+    if (!selection.status && !selection.shipped) return res.json(await store.listCdks(planType, channel));
     const codes = [];
-    for await (const page of selectedCdkPages(planType, { ...selection, limit: 2000 })) codes.push(...page);
+    for await (const page of selectedCdkPages(planType, { ...selection, limit: 2000 }, channel)) codes.push(...page);
     res.json(codes);
 }));
 app.post('/api/admin/cdks/export', requireSecondaryAuth, async (req, res) => {
     const planType = cdkPlanFilter(req, res);
     if (planType === null) return;
+    const channel = cdkChannelFilter(req, res);
+    if (channel === null) return;
     const selection = cdkSelection(req, res, true);
     if (!selection) return;
     try {
         await ensureStoreReady();
         const exportedIds = [];
-        const pages = selectedCdkPages(planType, selection);
+        const pages = selectedCdkPages(planType, selection, channel);
         let next = await pages.next();
         if (next.done) return res.status(404).json({ success: false, message: '没有符合当前配置的卡密，请调整筛选条件' });
-        const name = `cdks-${planType || 'all'}-${selection.format}-${new Date().toISOString().slice(0, 10)}.csv`;
+        const scope = planType || (channel ? `${channel}-all` : 'all');
+        const name = `cdks-${scope}-${selection.format}-${new Date().toISOString().slice(0, 10)}.csv`;
         res.set({ 'Cache-Control': 'no-store', 'Content-Type': 'text/csv; charset=utf-8',
             'Content-Disposition': `attachment; filename="${name}"` });
         res.write('\uFEFF' + (selection.format === 'secret' ? 'secret' : ['卡密', '套餐', '状态', '出库', '创建时间'].map(csvCell).join(',')) + '\r\n');

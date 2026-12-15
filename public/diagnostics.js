@@ -35,21 +35,40 @@ async function diagReadLogs(reset = false) {
     const sequence = diagLogSequence;
     if (diagReading) return;
     diagReading = true;
+    const isGeminiTrace = /^(?:GM[A-Za-z0-9]+|gem-GM[A-Za-z0-9]+(?:-\d+)?)$/i.test(key);
     try {
-        const data = await request(`/api/admin/orbitcard/diagnostics/logs/${encodeURIComponent(key)}?cursor=${diagLogCursor}&revision=${encodeURIComponent(diagLogRevision)}`);
+        const data = isGeminiTrace
+            ? await request(`/api/admin/gemini/orders/${encodeURIComponent(key)}/trace`)
+            : await request(`/api/admin/orbitcard/diagnostics/logs/${encodeURIComponent(key)}?cursor=${diagLogCursor}&revision=${encodeURIComponent(diagLogRevision)}`);
         if (sequence !== diagLogSequence) return;
         diagLogCursor = data.next_cursor;
         diagLogRevision = data.revision || '';
-        if (data.reset) { diagLogLines = []; diagLogChars = 0; }
+        if (data.reset || isGeminiTrace) { diagLogLines = []; diagLogChars = 0; }
         for (const entry of data.entries || []) {
             const full = `[${new Date(entry.ts).toLocaleString('zh-CN')}] ${entry.event || 'log'} · ${entry.text || ''}${entry.data ? '\n' + JSON.stringify(entry.data, null, 2) : ''}`;
             const line = full.length > 32768 ? full.slice(0, 32768) + '\n[预览已缩短，完整内容请下载日志]' : full;
             diagLogLines.push(line); diagLogChars += line.length;
             while (diagLogLines.length > 1000 || diagLogChars > DIAG_LOG_CHAR_LIMIT) diagLogChars -= diagLogLines.shift().length;
         }
+        const metaBar = typeof $ === 'function' ? $('diagGeminiTraceMeta') : null;
+        if (metaBar) {
+            if (isGeminiTrace && data.order) {
+                const o = data.order;
+                const escFn = typeof diagEscape === 'function' ? diagEscape : (v => String(v ?? ''));
+                const pay = (o.paymentAmount != null && o.paymentCurrency) ? ` · 实扣 ${escFn(o.paymentAmount)} ${escFn(o.paymentCurrency)}` : '';
+                const card = o.useExistingCard ? `复用已绑卡${o.cardLast4 ? ` (****${escFn(o.cardLast4)})` : ''}` : o.orbitcardCardId ? `共享卡 #${escFn(o.orbitcardCardId)}${o.cardLast4 ? ` (****${escFn(o.cardLast4)})` : ''}` : '未分配卡片';
+                metaBar.hidden = false;
+                metaBar.innerHTML = `<div><strong>Gemini 订单链路：<code>${escFn(o.orderNo)}</code></strong> · CDK <code>${escFn(o.cdkCode)}</code> · ${escFn(o.planName || o.planType)} · ${escFn(o.email || '—')} · ${card}${pay} · 状态 ${escFn(o.status)} (${escFn(o.stage)})</div><div class="row"><button type="button" class="secondary" data-gem-cdk-track="${escFn(o.cdkCode)}">追踪此卡密</button><button type="button" class="secondary" data-jump-gemini-orders="1">返回 Gemini 订单</button></div>`;
+            } else {
+                metaBar.hidden = true;
+                metaBar.innerHTML = '';
+            }
+        }
         $('diagTraceLog').textContent = diagLogLines.join('\n\n') || '尚无持久化记录。';
-        $('diagLogState').textContent = `${key} · ${data.has_more ? '还有后续记录，点击“读取后续记录”或等待自动跟踪' : data.exists ? '已读到当前末尾' : '日志尚未生成'} · 页面保留容量范围内最近 1000 条预览，完整历史可下载`;
-        if (typeof diagOnLogsUpdated === 'function') diagOnLogsUpdated(key, data);
+        $('diagLogState').textContent = isGeminiTrace
+            ? `${data.trace_id || key}（Gemini 合并链路）· ${data.exists ? `共合并 ${(data.entries || []).length} 条订单/补款/共享卡池日志` : '未找到该 Gemini 订单或链路日志'}`
+            : `${key} · ${data.has_more ? '还有后续记录，点击“读取后续记录”或等待自动跟踪' : data.exists ? '已读到当前末尾' : '日志尚未生成'} · 页面保留容量范围内最近 1000 条预览，完整历史可下载`;
+        if (typeof diagOnLogsUpdated === 'function') diagOnLogsUpdated(key, isGeminiTrace ? { ...data, reset: true } : data);
     } catch (error) { if (sequence === diagLogSequence) $('diagLogState').textContent = `日志读取失败：${error.message}`; throw error; }
     finally { diagReading = false; }
 }
@@ -224,6 +243,12 @@ $('diagMoreLogs').onclick = () => perform(() => diagReadLogs());
 $('diagDownload').onclick = () => perform(async () => {
     const key = $('diagTraceId').value.trim();
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(key)) throw new Error('请填写有效的任务日志编号');
+    if (/^(?:GM[A-Za-z0-9]+|gem-GM[A-Za-z0-9]+(?:-\d+)?)$/i.test(key)) {
+        const data = await request(`/api/admin/gemini/orders/${encodeURIComponent(key)}/trace`);
+        const ndjson = (data.entries || []).map(e => JSON.stringify(e)).join('\n') + '\n';
+        downloadBlob(new Blob([ndjson], { type: 'application/x-ndjson;charset=utf-8' }), `gemini-trace-${data.trace_id || key}.jsonl`);
+        return;
+    }
     await downloadAudit(key, 'trace');
 });
 document.addEventListener('click', event => {
@@ -234,6 +259,8 @@ document.addEventListener('click', event => {
         return;
     }
     const button = event.target.closest('[data-debug-trace]'); if (!button) return;
+    const trackDlg = $('geminiCdkTrackDialog');
+    if (trackDlg && trackDlg.open) trackDlg.close();
     selectView('diagnostics/trace');
     diagFollow(button.dataset.debugTrace);
     perform(async () => { await diagReadLogs(); $('diagTraceId').scrollIntoView({ behavior: 'smooth', block: 'center' }); });
@@ -312,14 +339,15 @@ function diagClassifyEntry(entry) {
     const isCaptcha = order?.stage === 'awaiting_captcha' || order?.stage === 'captcha_submitted'
         || Boolean(data?.captcha_meta)
         || /captcha|人机验证|安全验证/i.test(`${event} ${text} ${failureCode}`);
-    const isCard = /(?:card|fund|balance)/i.test(event) || ['getCardList', 'cardDetail'].includes(data?.operation);
+    const isCard = /(?:card|fund|balance)/i.test(event) || entry?.source === 'gemini_funding' || ['getCardList', 'cardDetail'].includes(data?.operation);
     const isApi = ['request_started', 'request_finished', 'request_deferred', 'request_failed'].includes(event);
     const isKey = isError || isCaptcha || [
         'execution_lock_acquired', 'task', 'payment_plan_selected', 'payment_region_selected',
         'card_payment_decision', 'card_reserved', 'card_funds_before_subscription',
         'subscription_submission_started', 'subscription_submission_returned',
         'reconciled', 'payment_attempt_failed', 'worker_error', 'ownership_mismatch',
-        'card_selection_support_locked', 'preflight_completed'
+        'card_selection_support_locked', 'preflight_completed',
+        'gemini_order', 'gemini_order_warn', 'gemini_order_error', 'gemini_card_funding', 'gemini_order_review'
     ].includes(event) || (event === 'request_finished' && data?.operation === 'createSubscription');
     const level = isError ? 'error' : isCaptcha ? 'captcha' : isCard ? 'cards' : isApi ? 'api' : isKey ? 'key' : 'info';
     return { isError, isCaptcha, isCard, isApi, isKey, level };
