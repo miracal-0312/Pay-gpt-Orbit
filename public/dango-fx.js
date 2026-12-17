@@ -110,4 +110,71 @@
       }
     });
   }
+
+  // 3. Automatic browser color-scheme tracking (auto / light / dark — defaults to 'auto')
+  const THEME_KEY = 'orbit_dango_theme';
+  const THEME_MODES = ['auto', 'light', 'dark'];
+  const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+  const themeToggleBtn = document.getElementById('dangoThemeToggle');
+
+  function readThemeMode() {
+    try {
+      const raw = localStorage.getItem(THEME_KEY);
+      return THEME_MODES.includes(raw) ? raw : 'auto';
+    } catch (_) {
+      return 'auto';
+    }
+  }
+
+  function updateThemeColorMeta(resolved) {
+    const color = resolved === 'dark' ? '#1b1417' : '#fdf8f2';
+    let meta = document.querySelector('meta[name="theme-color"]:not([media])');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    meta.content = color;
+  }
+
+  function applyDangoTheme(mode) {
+    const safe = THEME_MODES.includes(mode) ? mode : 'auto';
+    const resolved = safe === 'auto' ? (darkMq.matches ? 'dark' : 'light') : safe;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themeMode = safe;
+    updateThemeColorMeta(resolved);
+    if (themeToggleBtn) {
+      if (safe === 'auto') {
+        themeToggleBtn.textContent = resolved === 'dark' ? '跟随浏览器 🌙' : '跟随浏览器 ☀️';
+        themeToggleBtn.title = `当前：跟随浏览器模式（${resolved === 'dark' ? '夜樱深色' : '奶油浅色'}），点击切换浅色 / 深色`;
+      } else if (safe === 'light') {
+        themeToggleBtn.textContent = '浅色模式 ☀️';
+        themeToggleBtn.title = '当前：固定奶油浅色模式，点击切换深色模式';
+      } else {
+        themeToggleBtn.textContent = '深色模式 🌙';
+        themeToggleBtn.title = '当前：固定夜樱深色模式，点击恢复跟随浏览器模式';
+      }
+    }
+  }
+
+  const onBrowserSchemeChange = () => {
+    if (readThemeMode() === 'auto') applyDangoTheme('auto');
+  };
+  if (typeof darkMq.addEventListener === 'function') darkMq.addEventListener('change', onBrowserSchemeChange);
+  else if (typeof darkMq.addListener === 'function') darkMq.addListener(onBrowserSchemeChange);
+
+  window.addEventListener('storage', (event) => {
+    if (event.key === THEME_KEY) applyDangoTheme(readThemeMode());
+  });
+
+  if (themeToggleBtn) {
+    themeToggleBtn.addEventListener('click', () => {
+      const cur = readThemeMode();
+      const next = THEME_MODES[(THEME_MODES.indexOf(cur) + 1) % THEME_MODES.length];
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) { /* ignore */ }
+      applyDangoTheme(next);
+    });
+  }
+
+  applyDangoTheme(readThemeMode());
 })();

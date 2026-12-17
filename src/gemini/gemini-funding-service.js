@@ -41,17 +41,19 @@ function computeGeminiTarget(geminiCfg, planType) {
     if (!rawPrice) throw new GeminiFundingError(`Gemini 套餐 ${planType} 未配置目标补款金额`, 'GEMINI_PLAN_PRICE_MISSING');
     const planUnits = money.units(rawPrice);
     const bufferUnits = money.units(geminiCfg?.funding_buffer_usd || '0.00');
+    const minTopupUnits = money.units(geminiCfg?.min_topup_usd || '0.00');
     const targetUnits = planUnits + bufferUnits;
     return {
         fundingMode: geminiCfg?.funding_mode || 'diff',
         planUnits,
         bufferUnits,
+        minTopupUnits,
         targetUnits,
         targetDecimal: money.cents(targetUnits)
     };
 }
 
-function computeTopupPlan({ fundingMode, balanceUnits, planUnits, targetUnits }) {
+function computeTopupPlan({ fundingMode, balanceUnits, planUnits, targetUnits, minTopupUnits = 0n }) {
     if (balanceUnits >= targetUnits) {
         return { needed: false, amountStr: '0.00', amountUnits: 0n };
     }
@@ -61,13 +63,22 @@ function computeTopupPlan({ fundingMode, balanceUnits, planUnits, targetUnits })
             'GEMINI_CARD_BALANCE_INSUFFICIENT'
         );
     }
+    const floorUnits = typeof minTopupUnits === 'bigint' && minTopupUnits > 0n ? minTopupUnits : 0n;
     if (fundingMode === 'diff') {
         const shortfall = targetUnits - balanceUnits;
-        const amountStr = ceilCents(shortfall);
-        return { needed: true, amountStr, amountUnits: money.units(amountStr) };
+        const rawAmountStr = ceilCents(shortfall);
+        const rawAmountUnits = money.units(rawAmountStr);
+        if (floorUnits > rawAmountUnits) {
+            const amountStr = ceilCents(floorUnits);
+            return { needed: true, amountStr, amountUnits: money.units(amountStr), raisedToMin: true, rawShortfallStr: rawAmountStr };
+        }
+        return { needed: true, amountStr: rawAmountStr, amountUnits: rawAmountUnits };
     }
     if (fundingMode === 'fixed') {
-        const amountStr = money.cents(planUnits);
+        const baseStr = money.cents(planUnits);
+        const baseUnits = money.units(baseStr);
+        const raised = floorUnits > baseUnits;
+        const amountStr = raised ? ceilCents(floorUnits) : baseStr;
         const amountUnits = money.units(amountStr);
         if (balanceUnits + amountUnits < targetUnits) {
             throw new GeminiFundingError(
@@ -75,7 +86,9 @@ function computeTopupPlan({ fundingMode, balanceUnits, planUnits, targetUnits })
                 'GEMINI_FIXED_TOPUP_SHORT'
             );
         }
-        return { needed: true, amountStr, amountUnits };
+        return raised
+            ? { needed: true, amountStr, amountUnits, raisedToMin: true, rawShortfallStr: baseStr }
+            : { needed: true, amountStr, amountUnits };
     }
     throw new GeminiFundingError(`不支持的 Gemini 补款策略: ${fundingMode}`, 'GEMINI_INVALID_FUNDING_MODE');
 }
@@ -122,7 +135,8 @@ function createGeminiFundingService({
             fundingMode: target.fundingMode,
             balanceUnits,
             planUnits: target.planUnits,
-            targetUnits: target.targetUnits
+            targetUnits: target.targetUnits,
+            minTopupUnits: target.minTopupUnits
         });
 
         if (!plan.needed) {
@@ -154,6 +168,9 @@ function createGeminiFundingService({
         // One fixed key per card attempt: a repeated run of the same attempt reuses
         // the same key, and the primary key on gemini_card_fundings refuses a second intent.
         const fundingKey = jobKey ? `gfund-${jobKey}` : `gfund-${crypto.randomUUID()}`;
+        const fundingNote = plan.raisedToMin
+            ? `Gemini ${target.fundingMode === 'diff' ? '差额' : '定额'}补款：原需 ${plan.rawShortfallStr} USD 低于单次最低补款下限，已按最低补款 ${plan.amountStr} USD 提交`
+            : `Gemini ${target.fundingMode === 'diff' ? '差额' : '定额'}补款 ${plan.amountStr} USD`;
         if (typeof store.createGeminiFunding === 'function') {
             await store.createGeminiFunding({
                 funding_key: fundingKey,
@@ -165,15 +182,15 @@ function createGeminiFundingService({
                 amount: plan.amountStr,
                 target_balance: target.targetDecimal,
                 balance_before: money.cents(balanceUnits),
-                message: `Gemini ${target.fundingMode === 'diff' ? '差额' : '定额'}补款 ${plan.amountStr} USD`
+                message: fundingNote
             });
         }
         audit({
             jobKey,
             source: 'gemini',
             event: 'gemini_funding_started',
-            text: `Gemini 独立补款（${target.fundingMode}）${plan.amountStr} USD -> 卡 ${currentCard.card_id}`,
-            data: { order_no: orderNo, card_id: currentCard.card_id, funding_key: fundingKey, funding_mode: target.fundingMode, amount: plan.amountStr, target_balance: target.targetDecimal }
+            text: `${fundingNote} -> 卡 ${currentCard.card_id}`,
+            data: { order_no: orderNo, card_id: currentCard.card_id, funding_key: fundingKey, funding_mode: target.fundingMode, amount: plan.amountStr, raw_shortfall: plan.rawShortfallStr || null, raised_to_min: Boolean(plan.raisedToMin), target_balance: target.targetDecimal }
         });
 
         // 3. Submit rechargeCard with idempotency key.
@@ -184,7 +201,10 @@ function createGeminiFundingService({
             fundingKey
         );
         if (!recharge.success || recharge.status !== 200) {
-            const msg = recharge.error || 'Orbitcard 卡片补款请求失败';
+            const rawMsg = recharge.error || 'Orbitcard 卡片补款请求失败';
+            const msg = Number(recharge.code) === 50009
+                ? `Orbitcard 拒绝补款 ${plan.amountStr} USD（错误码 50009，可能低于卡台单次最低充值限额，请在「Gemini · 上游配置」调高单次最低补款下限）`
+                : rawMsg;
             if (rechargeDefinitelyRejected(recharge)) {
                 if (typeof store.updateGeminiFunding === 'function') {
                     await store.updateGeminiFunding(fundingKey, { state: 'failed', message: msg });

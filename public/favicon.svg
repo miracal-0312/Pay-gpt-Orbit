@@ -1,1 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>YZWAI</title><rect width="64" height="64" rx="18" fill="#375bd2"/><path d="M18 17l14 17 14-17M32 34v15" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>YZWAI · 团子大家族</title>
+  <defs>
+    <linearGradient id="dangoBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fff8ee"/>
+      <stop offset="100%" stop-color="#ffeaf1"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="16" fill="url(#dangoBg)" stroke="#f3cbd7" stroke-width="2.5"/>
+  <!-- Back-left Yellow Dango -->
+  <path d="M4 29C4 19.5 9 15 15.5 15C22 15 26.5 19.5 26.5 29C26.5 33.5 22 35.5 15.5 35.5C9 35.5 4 33.5 4 29Z" fill="#FCE2A6" stroke="#5C4039" stroke-width="2.2"/>
+  <circle cx="10.5" cy="24" r="1.4" fill="#5C4039"/>
+  <circle cx="15.5" cy="24" r="1.4" fill="#5C4039"/>
+  <!-- Back-right Lavender Dango -->
+  <path d="M37.5 29C37.5 19.5 42 15 48.5 15C55 15 60 19.5 60 29C60 33.5 55 35.5 48.5 35.5C42 35.5 37.5 33.5 37.5 29Z" fill="#D7CCFA" stroke="#5C4039" stroke-width="2.2"/>
+  <circle cx="48.5" cy="24" r="1.4" fill="#5C4039"/>
+  <circle cx="53.5" cy="24" r="1.4" fill="#5C4039"/>
+  <!-- Front-left Sky Blue Dango -->
+  <path d="M4 47C4 35 10.5 29 19.5 29C28.5 29 35 35 35 47C35 54 28.5 57 19.5 57C10.5 57 4 54 4 47Z" fill="#BFE2FF" stroke="#5C4039" stroke-width="2.3"/>
+  <path d="M14.5 41.5V45M24.5 41.5V45" stroke="#5C4039" stroke-width="2.3" stroke-linecap="round"/>
+  <ellipse cx="10.5" cy="46.5" rx="2.5" ry="1.5" fill="#F2859B" opacity="0.68"/>
+  <ellipse cx="28" cy="46.5" rx="2.5" ry="1.5" fill="#F2859B" opacity="0.68"/>
+  <!-- Front-right Mint Green Dango -->
+  <path d="M29 47C29 35 35.5 29 44.5 29C53.5 29 60 35 60 47C60 54 53.5 57 44.5 57C35.5 57 29 54 29 47Z" fill="#C4EBC8" stroke="#5C4039" stroke-width="2.3"/>
+  <path d="M37.5 44Q40 40.5 42.5 44M46.5 44Q49 40.5 51.5 44" stroke="#5C4039" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  <ellipse cx="35.5" cy="47" rx="2.5" ry="1.5" fill="#F2859B" opacity="0.68"/>
+  <ellipse cx="53.5" cy="47" rx="2.5" ry="1.5" fill="#F2859B" opacity="0.68"/>
+  <!-- Center-top Sakura Pink Dango -->
+  <path d="M17.5 26C17.5 13.5 24 8 32 8C40 8 46.5 13.5 46.5 26C46.5 32 40 34.5 32 34.5C24 34.5 17.5 32 17.5 26Z" fill="#FFCCD7" stroke="#5C4039" stroke-width="2.4"/>
+  <path d="M27 19.5V23M37 19.5V23" stroke="#5C4039" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M30 24.5Q32 26.6 34 24.5" stroke="#5C4039" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+  <ellipse cx="23.2" cy="24.5" rx="2.6" ry="1.6" fill="#F2859B" opacity="0.78"/>
+  <ellipse cx="40.8" cy="24.5" rx="2.6" ry="1.6" fill="#F2859B" opacity="0.78"/>
+</svg>

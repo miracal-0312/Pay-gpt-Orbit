@@ -75,6 +75,7 @@
             : '尚未配置上游 API Key';
         byId('geminiFundingMode').value = cfg.funding_mode || 'diff';
         byId('geminiFundingBuffer').value = cfg.funding_buffer_usd ?? '0.00';
+        if (byId('geminiMinTopupUsd')) byId('geminiMinTopupUsd').value = cfg.min_topup_usd ?? '10.00';
         if (byId('geminiPricePlus')) byId('geminiPricePlus').value = cfg.plan_prices?.gemini_plus ?? '10.00';
         if (byId('geminiPricePlusAnnual')) byId('geminiPricePlusAnnual').value = cfg.plan_prices?.gemini_plus_annual ?? '100.00';
         byId('geminiPricePro').value = cfg.plan_prices?.gemini_pro ?? '20.00';
@@ -132,6 +133,7 @@
             upstream_url: byId('geminiUpstreamUrl').value.trim(),
             funding_mode: byId('geminiFundingMode').value,
             funding_buffer_usd: byId('geminiFundingBuffer').value.trim() || '0.00',
+            ...(byId('geminiMinTopupUsd') ? { min_topup_usd: byId('geminiMinTopupUsd').value.trim() || '10.00' } : {}),
             plan_prices: planPrices,
             auto_retry_on_card_fail: byId('geminiAutoRetry').checked,
             auto_refund_cdk_on_fail: byId('geminiAutoRefund').checked,

@@ -3,12 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#fdf8f2">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fdf8f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b1417" media="(prefers-color-scheme: dark)">
   <title>YZWAI · ChatGPT 订阅兑换</title>
-  <link rel="icon" href="/favicon.svg?v=yzwai">
-  <link rel="stylesheet" href="/dango.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=dango">
+  <link rel="stylesheet" href="/dango.css?v=2.17.0">
   <script src="/app.js" defer></script>
-  <script src="/dango-fx.js" defer></script>
+  <script src="/dango-fx.js?v=2.16.0" defer></script>
 </head>
 <body class="recharge-page">
   <a class="skip-link" href="#mainContent">跳到卡密兑换</a>
@@ -71,6 +73,7 @@
           </svg>
           卡密兑换 · 原订单查询
         </a>
+        <button type="button" class="nav-pill nav-pill-theme" id="dangoThemeToggle" title="当前跟随浏览器明暗模式，点击切换浅色 / 深色">跟随浏览器 🌓</button>
       </div>
     </header>
 

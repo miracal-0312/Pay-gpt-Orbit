@@ -1484,20 +1484,67 @@ document.querySelectorAll('.auth-tab').forEach((btn) => {
   });
 });
 
-function applyPortalTheme(mode) {
-  const resolved = mode === 'dark' ? 'dark' : 'light';
-  document.documentElement.dataset.theme = resolved;
-  const btn = $('theme-toggle');
-  if (btn) {
-    btn.textContent = resolved === 'dark' ? '切换主题 ☀️' : '切换主题 🌙';
-    btn.title = resolved === 'dark' ? '当前：暖棕深色（点击切换浅色）' : '当前：奶霜浅色（点击切换深色）';
+const PORTAL_THEME_KEY = 'portal_theme_v3';
+const PORTAL_THEME_MODES = ['auto', 'light', 'dark'];
+const portalDarkMq = window.matchMedia('(prefers-color-scheme: dark)');
+
+function readPortalThemeMode() {
+  try {
+    const raw = localStorage.getItem(PORTAL_THEME_KEY);
+    return PORTAL_THEME_MODES.includes(raw) ? raw : 'auto';
+  } catch {
+    return 'auto';
   }
 }
 
+function updatePortalThemeColorMeta(resolved) {
+  const color = resolved === 'dark' ? '#1e1612' : '#fff8ee';
+  let meta = document.querySelector('meta[name="theme-color"]:not([media])');
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.appendChild(meta);
+  }
+  meta.content = color;
+}
+
+function applyPortalTheme(mode) {
+  const safe = PORTAL_THEME_MODES.includes(mode) ? mode : 'auto';
+  const resolved = safe === 'auto' ? (portalDarkMq.matches ? 'dark' : 'light') : safe;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themeMode = safe;
+  updatePortalThemeColorMeta(resolved);
+  const btn = $('theme-toggle');
+  if (btn) {
+    if (safe === 'auto') {
+      btn.textContent = resolved === 'dark' ? '跟随浏览器 🌙' : '跟随浏览器 ☀️';
+      btn.title = `当前：跟随浏览器模式（${resolved === 'dark' ? '暖棕深色' : '奶霜浅色'}），点击切换浅色 / 深色`;
+    } else if (safe === 'light') {
+      btn.textContent = '浅色模式 ☀️';
+      btn.title = '当前：固定奶霜浅色模式，点击切换深色模式';
+    } else {
+      btn.textContent = '深色模式 🌙';
+      btn.title = '当前：固定暖棕深色模式，点击恢复跟随浏览器模式';
+    }
+  }
+}
+
+const onPortalBrowserThemeChange = () => {
+  if (readPortalThemeMode() === 'auto') applyPortalTheme('auto');
+};
+if (typeof portalDarkMq.addEventListener === 'function') {
+  portalDarkMq.addEventListener('change', onPortalBrowserThemeChange);
+} else if (typeof portalDarkMq.addListener === 'function') {
+  portalDarkMq.addListener(onPortalBrowserThemeChange);
+}
+window.addEventListener('storage', (e) => {
+  if (e.key === PORTAL_THEME_KEY) applyPortalTheme(readPortalThemeMode());
+});
+
 $('theme-toggle').addEventListener('click', () => {
-  const cur = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-  const next = cur === 'dark' ? 'light' : 'dark';
-  localStorage.setItem('portal_theme_v2', next);
+  const cur = readPortalThemeMode();
+  const next = PORTAL_THEME_MODES[(PORTAL_THEME_MODES.indexOf(cur) + 1) % PORTAL_THEME_MODES.length];
+  try { localStorage.setItem(PORTAL_THEME_KEY, next); } catch { /* ignore */ }
   applyPortalTheme(next);
 });
 
@@ -1725,7 +1772,7 @@ function clearUrlSlotParams() {
 
 function clearStalePageHistory() {
   try {
-    const keepKeys = new Set(['portal_theme_v2']);
+    const keepKeys = new Set([PORTAL_THEME_KEY]);
     for (let i = localStorage.length - 1; i >= 0; i -= 1) {
       const k = localStorage.key(i);
       if (k && !keepKeys.has(k)) localStorage.removeItem(k);
@@ -1743,12 +1790,12 @@ function resetSensitiveInputs() {
   $('btn-clear-cdk')?.classList.add('hidden');
 }
 
-// Init (default to warm cream light theme matching the visual design)
+// Init (default to tracking browser prefers-color-scheme mode)
 (() => {
   clearStalePageHistory();
   clearUrlSlotParams();
   resetSensitiveInputs();
-  applyPortalTheme(localStorage.getItem('portal_theme_v2') || 'light');
+  applyPortalTheme(readPortalThemeMode());
   renderVideoChapters(activeVideoKey, 0);
   loadPublicConfig();
   detectExtension();

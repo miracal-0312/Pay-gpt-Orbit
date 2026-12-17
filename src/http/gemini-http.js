@@ -517,7 +517,7 @@ function registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, ups
             cfgOk
                 ? `Gemini 通道已开放 · 上游 ${cfg.upstream_url} · 补款模式 ${cfg.funding_mode}（6 个套餐金额已就绪）`
                 : `${!cfg.enabled ? '通道未开放；' : ''}${!cfg.upstream_api_key_configured ? '未配置上游 API Key；' : ''}${missingPrices.length ? `缺少套餐金额：${missingPrices.join(',')}` : ''}`,
-            { enabled: Boolean(cfg.enabled), upstream_url: cfg.upstream_url, funding_mode: cfg.funding_mode, funding_buffer_usd: cfg.funding_buffer_usd },
+            { enabled: Boolean(cfg.enabled), upstream_url: cfg.upstream_url, funding_mode: cfg.funding_mode, funding_buffer_usd: cfg.funding_buffer_usd, min_topup_usd: cfg.min_topup_usd },
             Date.now() - t1);
 
         // 2. Upstream /api/v1/me & /api/v1/plans (read-only)

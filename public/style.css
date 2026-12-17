@@ -163,6 +163,85 @@
   --shadow-lg: 0 24px 64px rgba(15, 23, 42, 0.18);
 }
 
+/* Zero-FOUC initial paint: automatically track browser light mode before JS runs */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --bg: #eef3fc;
+    --bg-mesh:
+      radial-gradient(ellipse 68% 48% at 12% -4%, rgba(14, 165, 233, 0.12) 0%, transparent 56%),
+      radial-gradient(ellipse 56% 42% at 90% 4%, rgba(99, 102, 241, 0.11) 0%, transparent 54%),
+      radial-gradient(ellipse 46% 36% at 50% 102%, rgba(168, 85, 247, 0.06) 0%, transparent 58%);
+    --star-opacity: 0.16;
+    --panel: rgba(255, 255, 255, 0.92);
+    --panel-solid: #ffffff;
+    --panel-soft: #f4f7fd;
+    --panel-tint: rgba(59, 91, 219, 0.07);
+    --panel-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --topbar-bg: rgba(248, 251, 255, 0.86);
+    --ink: #0c1428;
+    --ink-secondary: #334261;
+    --muted: #607191;
+    --line: #dbe4f3;
+    --line-strong: #c3d1e8;
+    --primary: #3b5bdb;
+    --primary-2: #0284c7;
+    --primary-hover: #2f4bc4;
+    --primary-soft: rgba(59, 91, 219, 0.1);
+    --primary-border: rgba(59, 91, 219, 0.3);
+    --primary-glow: 0 6px 20px rgba(59, 91, 219, 0.2);
+    --danger: #dc2626;
+    --danger-hover: #b91c1c;
+    --danger-soft: #fef2f2;
+    --danger-border: #fecaca;
+    --success: #059669;
+    --success-soft: #ecfdf5;
+    --success-border: #a7f3d0;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --warn-border: #fde68a;
+    --sidebar-bg:
+      radial-gradient(circle at 18% 8%, rgba(14, 165, 233, 0.11) 0%, transparent 40%),
+      radial-gradient(circle at 86% 88%, rgba(99, 102, 241, 0.1) 0%, transparent 44%),
+      linear-gradient(180deg, #f8fbff 0%, #eef4fe 55%, #f5f8ff 100%);
+    --sidebar-border: #d4e0f3;
+    --sidebar-shadow: 4px 0 24px rgba(15, 23, 42, 0.06);
+    --sidebar-star-opacity: 0.08;
+    --sidebar-ink: #0c1428;
+    --sidebar-caption: #0284c7;
+    --sidebar-group: #607191;
+    --sidebar-group-line: rgba(59, 91, 219, 0.2);
+    --sidebar-nav-ink: #475569;
+    --sidebar-nav-hover-bg: rgba(59, 91, 219, 0.07);
+    --sidebar-nav-hover-border: rgba(59, 91, 219, 0.16);
+    --sidebar-nav-hover-ink: #0f172a;
+    --sidebar-nav-active-bg: linear-gradient(90deg, rgba(59, 91, 219, 0.14) 0%, rgba(2, 132, 199, 0.08) 100%);
+    --sidebar-nav-active-border: rgba(59, 91, 219, 0.34);
+    --sidebar-nav-active-ink: #1d4ed8;
+    --sidebar-nav-active-shadow: inset 3px 0 0 #3b5bdb, 0 2px 10px rgba(59, 91, 219, 0.1);
+    --sidebar-nav-active-icon: #3b5bdb;
+    --sidebar-telemetry-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(238, 245, 255, 0.96) 100%);
+    --sidebar-telemetry-border: #cbd9f2;
+    --sidebar-telemetry-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --sidebar-telemetry-status: #059669;
+    --sidebar-telemetry-title: #0c1428;
+    --sidebar-telemetry-sub: #607191;
+    --sidebar-link-bg: rgba(59, 91, 219, 0.06);
+    --sidebar-link-border: rgba(59, 91, 219, 0.18);
+    --sidebar-link-ink: #2563eb;
+    --sidebar-link-hover-bg: rgba(59, 91, 219, 0.13);
+    --sidebar-link-hover-border: rgba(59, 91, 219, 0.34);
+    --sidebar-link-hover-ink: #1e3a8a;
+    --code-bg: #080f21;
+    --code-ink: #e2ecff;
+    --code-border: #1e2d4d;
+    --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(30, 58, 138, 0.05);
+    --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.1);
+    --shadow-lg: 0 24px 64px rgba(15, 23, 42, 0.18);
+  }
+}
+
 /* ================= Reset & Cosmic Backdrop ================= */
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -2291,6 +2370,24 @@ details > p { margin-top: 12px; color: var(--muted); font-size: 13px; }
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  [data-theme="dark"] {
+    --line: rgba(186, 208, 245, 0.34);
+    --line-strong: rgba(210, 226, 255, 0.56);
+    --muted: #b4c5e4;
+  }
+  [data-theme="light"] {
+    --line: #9cb3d9;
+    --line-strong: #6b86b5;
+    --muted: #3b4b69;
+  }
+  :focus-visible {
+    outline: 2.5px solid var(--primary) !important;
+    outline-offset: 2px;
   }
 }
 

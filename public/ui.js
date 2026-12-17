@@ -74,29 +74,65 @@
         filter();
     }
 
-    // Theme switcher (dark / light / auto — defaults to Deep Space dark mode)
-    const themeModes = ['dark', 'light', 'auto'];
-    const themeLabels = { dark: '深空模式', light: '昼光模式', auto: '跟随系统' };
+    // Theme switcher (auto / light / dark — defaults to tracking browser prefers-color-scheme)
+    const THEME_STORAGE_KEY = 'orbit_admin_theme';
+    const themeModes = ['auto', 'light', 'dark'];
     const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
     const themeBtn = document.getElementById('adminThemeToggle');
+    function readSavedThemeMode() {
+        try {
+            const raw = localStorage.getItem(THEME_STORAGE_KEY);
+            return themeModes.includes(raw) ? raw : 'auto';
+        } catch (_) {
+            return 'auto';
+        }
+    }
+    function updateThemeColorMeta(resolved) {
+        const color = resolved === 'light' ? '#eef3fc' : '#040712';
+        let meta = document.querySelector('meta[name="theme-color"]:not([media])');
+        if (!meta) {
+            meta = document.createElement('meta');
+            meta.name = 'theme-color';
+            document.head.appendChild(meta);
+        }
+        meta.content = color;
+    }
     function applyTheme(mode) {
-        const safe = themeModes.includes(mode) ? mode : 'dark';
+        const safe = themeModes.includes(mode) ? mode : 'auto';
         const resolved = safe === 'auto' ? (darkMq.matches ? 'dark' : 'light') : safe;
         document.documentElement.dataset.theme = resolved;
-        if (themeBtn) themeBtn.textContent = themeLabels[safe];
+        document.documentElement.dataset.themeMode = safe;
+        updateThemeColorMeta(resolved);
+        if (themeBtn) {
+            if (safe === 'auto') {
+                themeBtn.textContent = resolved === 'dark' ? '跟随浏览器 · 深色' : '跟随浏览器 · 浅色';
+                themeBtn.title = `当前跟随浏览器模式（${resolved === 'dark' ? '深色' : '浅色'}），点击切换昼光 / 深空主题`;
+            } else if (safe === 'light') {
+                themeBtn.textContent = '昼光模式';
+                themeBtn.title = '当前固定为昼光浅色模式，点击切换深空模式';
+            } else {
+                themeBtn.textContent = '深空模式';
+                themeBtn.title = '当前固定为深空深色模式，点击恢复跟随浏览器模式';
+            }
+        }
     }
-    darkMq.addEventListener?.('change', () => {
-        if ((localStorage.getItem('orbit_admin_theme') || 'dark') === 'auto') applyTheme('auto');
+    const onBrowserThemeChange = () => {
+        if (readSavedThemeMode() === 'auto') applyTheme('auto');
+    };
+    if (typeof darkMq.addEventListener === 'function') darkMq.addEventListener('change', onBrowserThemeChange);
+    else if (typeof darkMq.addListener === 'function') darkMq.addListener(onBrowserThemeChange);
+    window.addEventListener('storage', (event) => {
+        if (event.key === THEME_STORAGE_KEY) applyTheme(readSavedThemeMode());
     });
     if (themeBtn) {
         themeBtn.addEventListener('click', () => {
-            const cur = localStorage.getItem('orbit_admin_theme') || 'dark';
+            const cur = readSavedThemeMode();
             const next = themeModes[(themeModes.indexOf(cur) + 1) % themeModes.length];
-            localStorage.setItem('orbit_admin_theme', next);
+            try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (_) { /* ignore */ }
             applyTheme(next);
         });
     }
-    applyTheme(localStorage.getItem('orbit_admin_theme') || 'dark');
+    applyTheme(readSavedThemeMode());
 
     for (const id of ['runtimeLogs', 'diagnosticLog', 'diagTraceLog', 'cardTransactions', 'products', 'loginLogs']) {
         const output = document.getElementById(id);

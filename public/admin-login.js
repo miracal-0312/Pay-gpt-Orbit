@@ -2,6 +2,40 @@
 
 const TOKEN_KEY = 'plus_admin_token';
 const SECONDARY_TOKEN_KEY = 'plus_admin_secondary_token';
+const ADMIN_THEME_KEY = 'orbit_admin_theme';
+
+(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const allowed = ['auto', 'light', 'dark'];
+    const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+    function readMode() {
+        try {
+            const raw = localStorage.getItem(ADMIN_THEME_KEY);
+            return allowed.includes(raw) ? raw : 'auto';
+        } catch (_) {
+            return 'auto';
+        }
+    }
+    function syncLoginTheme() {
+        const mode = readMode();
+        const resolved = mode === 'auto' ? (darkMq.matches ? 'dark' : 'light') : mode;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themeMode = mode;
+        let meta = document.querySelector('meta[name="theme-color"]:not([media])');
+        if (!meta) {
+            meta = document.createElement('meta');
+            meta.name = 'theme-color';
+            document.head.appendChild(meta);
+        }
+        meta.content = resolved === 'light' ? '#eef3fc' : '#040712';
+    }
+    if (typeof darkMq.addEventListener === 'function') darkMq.addEventListener('change', syncLoginTheme);
+    else if (typeof darkMq.addListener === 'function') darkMq.addListener(syncLoginTheme);
+    window.addEventListener('storage', (event) => {
+        if (event.key === ADMIN_THEME_KEY) syncLoginTheme();
+    });
+    syncLoginTheme();
+})();
 const METHOD_LABELS = {
     totp: 'Google Authenticator',
     telegram: 'Telegram 验证码'

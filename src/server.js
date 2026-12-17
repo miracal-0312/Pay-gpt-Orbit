@@ -16,6 +16,7 @@ const { createGeminiUpstreamClient } = require('./gemini/gemini-upstream-client'
 const { createGeminiFundingService } = require('./gemini/gemini-funding-service');
 const { createGeminiCardBridge } = require('./gemini/gemini-card-bridge');
 const { createGeminiRedeemService } = require('./gemini/gemini-redeem-service');
+const { createPriceSyncService } = require('./payments/price-sync-service');
 const { registerGeminiRoutes, handleGeminiPortalPage } = require('./http/gemini-http');
 const { projectBusinessOrder } = require('./payments/order-business-status');
 const { buildCustomerGuidance } = require('./payments/customer-error-guide');
@@ -27,6 +28,7 @@ const waitingQueue = createPaymentWaitingQueue({ store, activeJobs });
 const clients = new Map();
 const activeChallenges = new Map();
 let ready = null, draining = false, recoveryTimer = null, emailTimer = null, stopLogCleanup = null, server, wss;
+let priceSyncTimer = null, priceSyncStartupTimer = null;
 const port = Number(process.env.PORT || 3000);
 function ensureStoreReady() {
     if (!ready) ready = store.ensureReady().catch(error => { ready = null; throw error; });
@@ -120,6 +122,13 @@ const geminiService = createGeminiRedeemService({
     }
 });
 
+const priceSyncService = createPriceSyncService({
+    store,
+    gptApi: require('./orbitcard/orbitcard-client'),
+    geminiUpstream,
+    log
+});
+
 app.disable('x-powered-by');
 app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -150,7 +159,7 @@ app.use(createRequestGuard());
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '256kb' }));
 // Serve Kawaii Cat Gemini frontend on gemini.yzwai.cc and redirect /gemini, /redeem on pay.yzwai.cc to https://gemini.yzwai.cc/.
 app.get(['/', '/gemini', '/redeem'], handleGeminiPortalPage);
-const { authenticateAdmin, requireSecondaryAuth } = require('./http/admin-http')(app, { store, ensureStoreReady, getTotalActiveJobs: () => waitingQueue.activeCount(), cardService, manualService, emailNotifications });
+const { authenticateAdmin, requireSecondaryAuth } = require('./http/admin-http')(app, { store, ensureStoreReady, getTotalActiveJobs: () => waitingQueue.activeCount(), cardService, manualService, emailNotifications, priceSyncService });
 registerGeminiRoutes(app, { store, ensureStoreReady, geminiService, upstream: geminiUpstream, logs: runtimeLog, authenticateAdmin, requireSecondaryAuth, mountPortalRoute: false });
 
 async function publicPlans() {
@@ -332,6 +341,11 @@ async function start() {
     emailTick();
     emailTimer = setInterval(emailTick, 30000);
     emailTimer.unref();
+    const runPriceSyncTick = () => priceSyncService.tickScheduled().catch(() => log('', '后台套餐价格自动同步暂不可用，下次继续', 'price_sync_error'));
+    priceSyncStartupTimer = setTimeout(runPriceSyncTick, 12000);
+    priceSyncStartupTimer.unref();
+    priceSyncTimer = setInterval(runPriceSyncTick, 5 * 60 * 1000);
+    priceSyncTimer.unref();
     stopLogCleanup = require('./logging/log-retention').scheduleDailyCleanup(runtimeLog.cleanup, {
         onError: error => console.error('日志保留清理失败：', error.message)
     });
@@ -343,6 +357,8 @@ async function shutdown() {
     waitingQueue.close();
     clearInterval(recoveryTimer);
     clearInterval(emailTimer);
+    clearTimeout(priceSyncStartupTimer);
+    clearInterval(priceSyncTimer);
     stopLogCleanup?.();
     if (wss) for (const ws of wss.clients) ws.close(1001, 'Restarting');
     server?.close();

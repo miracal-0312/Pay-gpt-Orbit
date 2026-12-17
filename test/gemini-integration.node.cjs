@@ -590,3 +590,96 @@ test('Gemini classifies CARD_FILL Verify it\'s you separately from bank 3DS with
     assert.equal(bClass.stage, 'CARD_3DS_REQUIRED');
     assert.equal(bClass.errorCode, 'CARD_3DS_REQUIRED');
 });
+
+test('Gemini diff top-up enforces configured min_topup_usd floor and surfaces 50009 guidance', async () => {
+    const raised = computeTopupPlan({
+        fundingMode: 'diff',
+        balanceUnits: money.units('19.66'),
+        planUnits: money.units('20.00'),
+        targetUnits: money.units('20.00'),
+        minTopupUnits: money.units('10.00')
+    });
+    assert.equal(raised.needed, true);
+    assert.equal(raised.amountStr, '10.00');
+    assert.equal(raised.raisedToMin, true);
+    assert.equal(raised.rawShortfallStr, '0.34');
+
+    const exact = computeTopupPlan({
+        fundingMode: 'diff',
+        balanceUnits: money.units('4.66'),
+        planUnits: money.units('20.00'),
+        targetUnits: money.units('20.00'),
+        minTopupUnits: money.units('10.00')
+    });
+    assert.deepEqual(exact, { needed: true, amountStr: '15.34', amountUnits: money.units('15.34') });
+
+    const sufficient = computeTopupPlan({
+        fundingMode: 'diff',
+        balanceUnits: money.units('20.00'),
+        planUnits: money.units('20.00'),
+        targetUnits: money.units('20.00'),
+        minTopupUnits: money.units('10.00')
+    });
+    assert.deepEqual(sufficient, { needed: false, amountStr: '0.00', amountUnits: 0n });
+
+    // Ensure ensureCardFunded submits 10.00 USD instead of 0.34 USD when min_topup_usd = 10.00
+    const calls = [];
+    const createdFundings = [];
+    const svc = createGeminiFundingService({
+        api: {
+            async request(_cfg, op, body, idem) {
+                calls.push({ op, body, idem });
+                if (op === 'getAccountBalance') return { success: true, status: 200, data: { available_balance: '100.00' } };
+                if (op === 'rechargeCard') return { success: true, status: 200, data: { order_no: 'OR-MIN-1', status: 'success', completed: true } };
+                return { success: false, status: 400 };
+            }
+        },
+        cardsApi: {
+            async cardDetail() {
+                return { card_id: 20757639, provider_status: 'ACTIVE', currency: 'USD', balance_amount: '29.66' };
+            }
+        },
+        store: {
+            async createGeminiFunding(row) { createdFundings.push(row); },
+            async updateGeminiFunding() {}
+        },
+        sleep: async () => {}
+    });
+    const res = await svc.ensureCardFunded({
+        orbitCfg: { base_url: 'https://api.orbitcard.test' },
+        geminiCfg: { funding_mode: 'diff', plan_prices: { gemini_pro: '20.00' }, funding_buffer_usd: '0.00', min_topup_usd: '10.00' },
+        orderNo: 'GM-MIN-TEST',
+        jobKey: 'gem-GM-MIN-TEST-1',
+        planType: 'gemini_pro',
+        card: { card_id: 20757639, provider_status: 'ACTIVE', currency: 'USD', balance_amount: '19.66' }
+    });
+    assert.equal(res.funded, true);
+    assert.equal(res.amount, '10.00');
+    assert.equal(calls.find(c => c.op === 'rechargeCard').body.amount, '10.00');
+    assert.match(createdFundings[0].message, /0\.34 USD.*10\.00 USD/);
+
+    // Verify 50009 rejection surfaces clear actionable message
+    const svc50009 = createGeminiFundingService({
+        api: {
+            async request(_cfg, op) {
+                if (op === 'getAccountBalance') return { success: true, status: 200, data: { available_balance: '100.00' } };
+                if (op === 'rechargeCard') return { success: false, status: 400, code: 50009, error: '请求参数无效' };
+                return { success: false, status: 400 };
+            }
+        },
+        cardsApi: {},
+        store: { async createGeminiFunding() {}, async updateGeminiFunding() {} },
+        sleep: async () => {}
+    });
+    await assert.rejects(
+        () => svc50009.ensureCardFunded({
+            orbitCfg: { base_url: 'https://api.orbitcard.test' },
+            geminiCfg: { funding_mode: 'diff', plan_prices: { gemini_pro: '20.00' }, funding_buffer_usd: '0.00', min_topup_usd: '1.00' },
+            orderNo: 'GM-50009-TEST',
+            jobKey: 'gem-GM-50009-TEST-1',
+            planType: 'gemini_pro',
+            card: { card_id: 20757639, provider_status: 'ACTIVE', currency: 'USD', balance_amount: '19.66' }
+        }),
+        /50009.*单次最低补款下限/
+    );
+});

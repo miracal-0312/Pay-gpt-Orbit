@@ -29,6 +29,7 @@ const GEMINI_CONFIG_KEYS = Object.freeze([
     'gemini_funding_mode',
     'gemini_plan_prices',
     'gemini_funding_buffer_usd',
+    'gemini_min_topup_usd',
     'gemini_auto_retry_on_card_fail',
     'gemini_auto_refund_cdk_on_fail',
     'gemini_default_proxy',
@@ -254,6 +255,8 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
         try { fundingMode = normalizeFundingMode(map.gemini_funding_mode || 'diff'); } catch (_) { fundingMode = 'diff'; }
         let fundingBufferUsd = '0.00';
         try { fundingBufferUsd = normalizeUsdDecimal(map.gemini_funding_buffer_usd ?? '0.00', '补款预留缓冲', { allowZero: true }); } catch (_) { fundingBufferUsd = '0.00'; }
+        let minTopupUsd = '10.00';
+        try { minTopupUsd = normalizeUsdDecimal(map.gemini_min_topup_usd ?? '10.00', '单次最低补款下限', { allowZero: true }); } catch (_) { minTopupUsd = '10.00'; }
         let upstreamUrl = DEFAULT_UPSTREAM_URL;
         try { upstreamUrl = normalizeUpstreamUrl(map.gemini_upstream_url || env.GEMINI_UPSTREAM_URL || DEFAULT_UPSTREAM_URL); } catch (_) { upstreamUrl = DEFAULT_UPSTREAM_URL; }
         let siteSettings = { ...DEFAULT_SITE_SETTINGS };
@@ -277,6 +280,7 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
             funding_mode: fundingMode,
             plan_prices: planPrices,
             funding_buffer_usd: fundingBufferUsd,
+            min_topup_usd: minTopupUsd,
             auto_retry_on_card_fail: map.gemini_auto_retry_on_card_fail == null ? true : map.gemini_auto_retry_on_card_fail === '1',
             auto_refund_cdk_on_fail: map.gemini_auto_refund_cdk_on_fail == null ? true : map.gemini_auto_refund_cdk_on_fail === '1',
             default_proxy: String(map.gemini_default_proxy || '').trim().slice(0, 512),
@@ -320,6 +324,9 @@ module.exports = function createGeminiConfigStore({ getConfigValues, saveConfigV
         }
         if (Object.hasOwn(input, 'funding_buffer_usd')) {
             values.gemini_funding_buffer_usd = normalizeUsdDecimal(input.funding_buffer_usd, '补款预留缓冲', { allowZero: true });
+        }
+        if (Object.hasOwn(input, 'min_topup_usd')) {
+            values.gemini_min_topup_usd = normalizeUsdDecimal(input.min_topup_usd, '单次最低补款下限', { allowZero: true });
         }
         if (Object.hasOwn(input, 'auto_retry_on_card_fail')) {
             values.gemini_auto_retry_on_card_fail = input.auto_retry_on_card_fail ? '1' : '0';

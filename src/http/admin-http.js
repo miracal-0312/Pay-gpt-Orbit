@@ -26,7 +26,7 @@ function handle(action, errorStatus = 500) {
         }
     };
 }
-module.exports = function registerAdmin(app, { store, ensureStoreReady, getTotalActiveJobs, cardService, manualService, emailNotifications }) {
+module.exports = function registerAdmin(app, { store, ensureStoreReady, getTotalActiveJobs, cardService, manualService, emailNotifications, priceSyncService = null }) {
     let cachedAdminPaths = null;
     const { ADMIN_REFRESH_AFTER_MS, issueAdminToken, verifyAdminToken } = adminAuth;
     const requireSecondaryAuth = adminAuth.createRequireSecondaryAuth(store, ensureStoreReady);
@@ -669,6 +669,39 @@ app.post('/api/admin/gpt-api', requireSecondaryAuth, handle(async (req, res) => 
     await ensureStoreReady();
     await store.saveGptApiConfig(req.body || {});
     res.json({ success: true, message: 'Orbitcard HMAC 代充配置已保存' });
+}, 400));
+app.get('/api/admin/price-sync', handle(async (req, res) => {
+    await ensureStoreReady();
+    if (!priceSyncService) return res.status(503).json({ success: false, message: '自动价格同步服务未就绪' });
+    const config = await priceSyncService.getSettings();
+    res.json({ success: true, config });
+}));
+app.post('/api/admin/price-sync/config', requireSecondaryAuth, handle(async (req, res) => {
+    await ensureStoreReady();
+    if (!priceSyncService) return res.status(503).json({ success: false, message: '自动价格同步服务未就绪' });
+    const config = await priceSyncService.saveSettings(req.body || {});
+    res.json({ success: true, message: '后台自动同步套餐价格策略已保存', config });
+}, 400));
+app.post('/api/admin/price-sync/run', requireSecondaryAuth, handle(async (req, res) => {
+    await ensureStoreReady();
+    if (!priceSyncService) return res.status(503).json({ success: false, message: '自动价格同步服务未就绪' });
+    const rawTarget = String(req.body?.target || 'all').trim().toLowerCase();
+    const target = ['all', 'gpt', 'gemini'].includes(rawTarget) ? rawTarget : 'all';
+    const result = await priceSyncService.syncNow({
+        target,
+        trigger: 'manual',
+        markupPctOverride: req.body?.markup_pct != null && req.body?.markup_pct !== '' ? req.body.markup_pct : null
+    });
+    const [gptCfg, geminiCfg] = await Promise.all([
+        store.getGptApiConfig(),
+        typeof store.getGeminiConfig === 'function' ? store.getGeminiConfig({ includeSecrets: false }) : Promise.resolve(null)
+    ]);
+    res.json({
+        success: true,
+        ...result,
+        orbitcard_plan_prices: gptCfg?.orbitcard_plan_prices || {},
+        gemini_plan_prices: geminiCfg?.plan_prices || {}
+    });
 }, 400));
 app.post('/api/admin/gpt-api/test', requireSecondaryAuth, handle(async (req, res) => {
     await ensureStoreReady();
